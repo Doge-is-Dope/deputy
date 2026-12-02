@@ -6,8 +6,10 @@ import pytest
 from Xlib import XK, X
 
 import computer_use.computers.rdp
-from computer_use.computers import ComputerError
-from computer_use.computers.rdp import RdpComputer, ScreenChanges, full_keysym, xdotool_combo
+import computer_use.computers.x11
+from computer_use.computers import ComputerError, Status
+from computer_use.computers.rdp import KEYSYMS, RdpComputer
+from computer_use.computers.x11 import ScreenChanges, full_keysym, xdotool_combo
 from computer_use.desktop.keys import parse_combos
 
 
@@ -41,20 +43,20 @@ def sent(rdp: RecordingRdp) -> list[tuple]:
 
 def test_keys_map_to_xdotool_keysyms():
     combos = parse_combos("ctrl+S win Enter alt+F4 pagedown ctrl+/ BackSpace")
-    assert [xdotool_combo(combo) for combo in combos] == [
+    assert [xdotool_combo(combo, KEYSYMS) for combo in combos] == [
         "ctrl+s", "super", "Return", "alt+F4", "Next", "ctrl+slash", "BackSpace",
     ]
 
 
 def test_tab_escape_and_delete_go_by_keysyms_without_text():
-    # FreeRDP sends a key whose keysym has text as that text; rdp-entrypoint.sh puts these keysyms on their keys.
+    # FreeRDP sends a key whose keysym has text as that text; rdp-session.sh puts these keysyms on their keys.
     combos = parse_combos("Tab shift+Tab Escape Delete")
-    assert [xdotool_combo(combo) for combo in combos] == ["ISO_Left_Tab", "shift+ISO_Left_Tab", "Cancel", "Select"]
-    assert all(XK.string_to_keysym(full_keysym(key)) for key in ["tab", "esc", "delete"])
+    assert [xdotool_combo(combo, KEYSYMS) for combo in combos] == ["ISO_Left_Tab", "shift+ISO_Left_Tab", "Cancel", "Select"]
+    assert all(XK.string_to_keysym(full_keysym(key, KEYSYMS)) for key in ["tab", "esc", "delete"])
 
 
 def test_keys_map_to_full_keysyms_for_xtest():
-    assert [full_keysym(key) for key in ["ctrl", "win", "enter", "a", "/", "f4"]] == [
+    assert [full_keysym(key, KEYSYMS) for key in ["ctrl", "win", "enter", "a", "/", "f4"]] == [
         "Control_L", "Super_L", "Return", "a", "slash", "F4",
     ]
 
@@ -236,7 +238,7 @@ async def test_a_notch_without_a_display_fails_and_reconnects_next_time(monkeypa
 
     fresh = FakeDisplay()
     displays = iter([Gone(), fresh])
-    monkeypatch.setattr(computer_use.computers.rdp.xlib, "Display", lambda _: next(displays))
+    monkeypatch.setattr(computer_use.computers.x11.xlib, "Display", lambda _: next(displays))
     rdp = RecordingRdp()
     with pytest.raises(ComputerError, match="XTest input failed"):
         await rdp.scroll((300, 200), "down", 1, [])
@@ -253,7 +255,7 @@ async def test_a_screenshot_without_a_display_fails_as_the_desktop(monkeypatch):
     def no_display(xdisplay):
         raise OSError("X connection failed: error 1")
 
-    monkeypatch.setattr(computer_use.computers.rdp.ImageGrab, "grab", no_display)
+    monkeypatch.setattr(computer_use.computers.x11.ImageGrab, "grab", no_display)
     with pytest.raises(ComputerError, match="screenshot failed: X connection failed"):
         await RdpComputer(":1").screenshot()
 
@@ -298,7 +300,7 @@ async def test_screen_watcher_removes_its_reader_and_closes_partial_initializati
         fileno=lambda: reader, damage_query_version=version, flush=lambda: None, close=close,
         screen=lambda: SimpleNamespace(root=SimpleNamespace(damage_create=lambda _: 1)),
     )
-    monkeypatch.setattr(computer_use.computers.rdp.xlib, "Display", lambda _: display)
+    monkeypatch.setattr(computer_use.computers.x11.xlib, "Display", lambda _: display)
     monkeypatch.setattr(loop, "remove_reader", remove)
     try:
         if unsupported_damage:
@@ -323,4 +325,63 @@ async def test_status_says_the_sign_in_failed_once_the_launcher_stopped_retrying
     (tmp_path / "rdp-signin-failed").write_text("ERRCONNECT_LOGON_FAILURE\n")
     status = await RdpComputer(":1", tmp_path / "rdp-keyboard").status()
     assert not status.connected
-    assert "SIGN-IN FAILED (ERRCONNECT_LOGON_FAILURE)" in status.detail and "RDP_PASSWORD" in status.detail
+    assert "SIGN-IN FAILED (ERRCONNECT_LOGON_FAILURE)" in status.detail and "user and password" in status.detail
+    assert status.final
+
+
+async def test_status_says_the_computer_did_not_answer_while_the_launcher_waits_to_try_again(tmp_path, monkeypatch):
+    computer = RdpComputer(":1", tmp_path / "rdp-keyboard")
+    monkeypatch.setattr(computer, "_lasting", lambda: SimpleNamespace(screen=lambda: SimpleNamespace(root=None)))
+    monkeypatch.setattr(computer_use.computers.rdp, "shows_session", lambda root: False)
+    assert (await computer.status()) == Status(False, "RDP session: DISCONNECTED (no window)")
+    (tmp_path / "rdp-unreached").write_text("ERRCONNECT_CONNECT_FAILED\n")
+    status = await computer.status()
+    assert not status.connected and status.final and "ERRCONNECT_CONNECT_FAILED" in status.detail
+
+
+class Window:
+    """An X window: its WM_CLASS, whether it is viewable, and the windows under it."""
+
+    def __init__(self, wm_class=None, viewable=True, children=()):
+        self.wm_class, self.viewable, self.children = wm_class, viewable, list(children)
+
+    def query_tree(self):
+        return SimpleNamespace(children=self.children)
+
+    def get_attributes(self):
+        return SimpleNamespace(map_state=X.IsViewable if self.viewable else X.IsUnmapped)
+
+    def get_wm_class(self):
+        return self.wm_class
+
+
+SESSION = ("xfreerdp", "rdp-session")
+
+
+def showing(root: Window) -> SimpleNamespace:
+    return SimpleNamespace(screen=lambda: SimpleNamespace(root=root))
+
+
+async def test_status_is_connected_while_the_session_window_is_viewable(tmp_path):
+    roots = iter([
+        Window(children=[Window(("xterm", "XTerm")), Window(SESSION)]),
+        Window(children=[Window(("frame", "wm"), children=[Window(SESSION)])]),  # reparented by a window manager
+        Window(children=[Window(SESSION, viewable=False)]),  # created, not yet mapped: the session is not up
+        Window(children=[Window(("frame", "wm"), viewable=False, children=[Window(SESSION)])]),
+        Window(children=[Window(("xterm", "XTerm")), Window()]),
+    ])
+    rdp = RdpComputer(":1", tmp_path / "rdp-keyboard")
+    rdp._xtest = SimpleNamespace(screen=lambda: SimpleNamespace(root=next(roots)))
+    assert [(await rdp.status()).connected for _ in range(5)] == [True, True, False, False, False]
+
+
+async def test_status_without_a_display_is_disconnected_and_reconnects_next_time(tmp_path, monkeypatch):
+    def gone():
+        raise OSError("connection closed")
+
+    displays = iter([SimpleNamespace(screen=gone), showing(Window(children=[Window(SESSION)]))])
+    monkeypatch.setattr(computer_use.computers.x11.xlib, "Display", lambda _: next(displays))
+    rdp = RdpComputer(":1", tmp_path / "rdp-keyboard")
+    lost = await rdp.status()
+    assert not lost.connected and "connection closed" in lost.detail
+    assert await rdp.status() == Status(True, "RDP session: connected")

@@ -35,18 +35,18 @@ class Settings(BaseSettings):
     bind: str = "127.0.0.1"
 
     data_dir: Path = Path("data")
-    # Runs, projects and memories: empty for files under data_dir, else a database URL whose scheme picks the store.
+    # Runs, projects, memories and saved computers: empty for files under data_dir, else a database URL whose scheme
+    # picks the store.
     database_url: str = ""
     # Shared-volume Unix socket; no coding agent when unset. While it is unreachable, coding tasks fail at once.
     code_runner_url: str | None = "unix:///run/code-runner/runner.sock"
 
-    # The RDP backend: the X display showing the session (rdp-entrypoint.sh reads the same RDP_* variables, and
-    # sizes the screen with RDP_SCREEN_WIDTH and RDP_SCREEN_HEIGHT; the runtime reads the size off screenshots).
-    display: str = Field(default=":1", validation_alias="RDP_DISPLAY")
-    keyboard_pipe: Path = Field(default=Path("/tmp/rdp-keyboard"), validation_alias="RDP_KEYBOARD_PIPE")
-
-    # The Windows Tools host as one URL (README: Windows machine); commands on Windows are off without one.
-    windows_tools_url: SecretStr | None = Field(default=None, validation_alias="WINDOWS_TOOLS_URL")
+    # Seals the passwords and Windows Tools URLs of saved desktops: 32 bytes in URL-safe base64. Without it, desktops
+    # can be saved without secrets only.
+    secret_key: SecretStr | None = None
+    # A folder per connected desktop, shared by the processes of one deployment (desktops.py): local to the
+    # container, as the keyboard pipe of an RDP session must be.
+    sessions_dir: Path = Path("/tmp/desktops")
 
     web_url: str = "http://localhost:5173"
     # A TURN server the browser relays the live view through when it cannot reach the runtime's own addresses,
@@ -63,18 +63,6 @@ class Settings(BaseSettings):
     @property
     def database(self) -> "Database | None":
         return database_of(self.database_url)
-
-    @property
-    def control_path(self) -> Path:
-        return self.data_dir / "control.json"
-
-    @property
-    def run_lock_path(self) -> Path:
-        return self.data_dir / "run.lock"
-
-    @property
-    def approval_path(self) -> Path:
-        return self.data_dir / "approval.json"
 
 
 Database = Literal["mongodb"]

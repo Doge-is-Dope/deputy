@@ -9,31 +9,28 @@ permissions:
 
 jobs:
   build:
-    name: ${{ matrix.image.name }} (${{ matrix.arch.name }})
+    name: images (${{ matrix.arch.name }})
     runs-on: ${{ matrix.arch.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     permissions: {contents: read, packages: write}
     strategy:
       matrix:
         arch:
           - {name: amd64, runner: ubuntu-24.04}
           - {name: arm64, runner: ubuntu-24.04-arm}
-        image:
-          - {name: runtime, context: runtime}
-          - {name: code-runner, context: code-runner}
-          - {name: desktop-launcher, context: desktop-launcher}
-          - {name: web, context: clients/web}
-          - {name: linux-desktop, context: runtime/linux-desktop}
     steps:
       - uses: actions/checkout@v7.0.1
       - run: echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-      # Each machine builds its own architecture; the bundle job joins the two under one tag.
+      # Each machine builds its own architecture; the bundle job joins the two under one tag. One image after another:
+      # images on the same base pushed at once failed each other ("unknown blob").
       - run: |
-          image="ghcr.io/${GITHUB_REPOSITORY,,}/${{ matrix.image.name }}:$GITHUB_REF_NAME-${{ matrix.arch.name }}"
-          docker build --provenance=false \
-            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-            -t "$image" "${{ matrix.image.context }}"
-          docker push "$image"
+          for context in runtime code-runner desktop-launcher clients/web runtime/linux-desktop; do
+            image="ghcr.io/${GITHUB_REPOSITORY,,}/${context##*/}:$GITHUB_REF_NAME-${{ matrix.arch.name }}"
+            docker build --provenance=false \
+              --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+              -t "$image" "$context"
+            docker push "$image"
+          done
 
   bundle:
     name: manifests and deploy bundle

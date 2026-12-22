@@ -17,12 +17,12 @@ def image_block(png: bytes) -> dict:
 
 
 def is_media(block) -> bool:
-    """An image or a file: kept as a file of the run, apart from its record."""
+    """Images and files are kept once per conversation, apart from the records, which name them (`file`)."""
     return isinstance(block, dict) and block.get("type") in ("image", "file")
 
 
 def is_kept(block) -> bool:
-    """A file no model reads, only code: kept for the coding agent and the page, never sent to a model."""
+    """A file only code can read: kept for the coding agent and the page, never sent to a model."""
     return is_media(block) and block.get("mime_type") not in MEDIA_TYPES
 
 
@@ -34,14 +34,13 @@ def extension_of(block: dict) -> str:
 
 
 def for_model(message):
-    """The message as a model takes it: without the files only code opens."""
     if not isinstance(message.content, list) or not any(is_kept(block) for block in message.content):
         return message
     return message.model_copy(update={"content": [block for block in message.content if not is_kept(block)]})
 
 
 def is_screenshot(block) -> bool:
-    """An image the runtime took. What the user attached carries its file name and is never pruned."""
+    """User attachments carry a file name and are never pruned."""
     return isinstance(block, dict) and block.get("type") == "image" and "filename" not in block
 
 
@@ -52,7 +51,7 @@ def screenshot_blocks(message) -> list[dict]:
 
 
 def not_executed(call: dict, reason: str, code: ActionReason) -> ToolMessage:
-    """A call the runtime turned away, as its result: why, in words, and as a code the page reads."""
+    """A refused call's result: the reason as text, and as a code the page reads."""
     return ToolMessage(
         content=f"Not executed: {reason}", tool_call_id=call["id"], name=call["name"], status="error",
         artifact={"reason": code},
@@ -60,7 +59,7 @@ def not_executed(call: dict, reason: str, code: ActionReason) -> ToolMessage:
 
 
 def confirmation(args: dict) -> tuple[bool, str | None]:
-    """A JSON-schema tool's needs_confirmation and consequence, checked as a typed tool's would be."""
+    """A JSON-schema tool's needs_confirmation and consequence, validated as a typed tool's would be."""
     needed, consequence = args.get("needs_confirmation"), args.get("consequence")
     if type(needed) is not bool or not isinstance(consequence, str | None):
         raise ValueError("needs_confirmation must be true or false, and consequence text or null.")

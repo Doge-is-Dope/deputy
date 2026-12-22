@@ -1,22 +1,23 @@
-// Files the user attaches to a message: each is shrunk if it is a large image, then uploaded as soon as it is picked
-// (runtime attachments.py), so the message names it by id.
+// Each file uploads as soon as it is picked (runtime attachments.py), large images shrunk first; messages name ids.
 
 import { ApiError, api } from "@/lib/api"
 import limits from "@/lib/attachment-limits.json"
 
-// As the runtime takes them: at most this many to a message; a photo, which a model reads, up to MAX_BYTES and this long
-// a side; any other file up to MAX_KEPT (a PDF over MAX_BYTES only code opens).
+// The runtime's limits. Photos, which the model reads, get MAX_BYTES and MAX_SIDE; other files MAX_KEPT (a PDF over
+// MAX_BYTES is opened only by code).
 export const MAX_FILES = limits.filesPerMessage
+// Pasted text past what the runtime shows in full with a message goes as a text file instead.
+export const PASTE_AS_FILE = limits.shownTextKiB * 1024
 const MAX_BYTES = limits.imageMiB * 2 ** 20
 const MAX_KEPT = limits.fileMiB * 2 ** 20
 const MAX_SIDE = limits.imageSidePixels
 const PHOTOS = ["image/jpeg", "image/png", "image/webp"]
 
-/** A photo or screenshot a model looks at itself. Any other image (a GIF, an iPhone's HEIC) is a file like any. */
+/** An image the model looks at directly. Others (GIF, HEIC) are plain files. */
 export const isPhoto = (type: string) => PHOTOS.includes(type)
 const limit = (type: string) => (isPhoto(type) ? MAX_BYTES : MAX_KEPT)
 
-/** What a file's card says it is: its extension, as people know kinds of files by; empty for a name without one. */
+/** The extension, since that is how people know file types. Empty if there is none. */
 export function kindOf(name: string): string {
   const dot = name.lastIndexOf(".")
   return dot > 0 && name.length - dot <= 6
@@ -24,10 +25,10 @@ export function kindOf(name: string): string {
     : ""
 }
 
-// Words shown as they are, never as a page: no HTML or SVG here.
+// Shown as plain text, never rendered as a page, so no HTML or SVG here.
 const TEXTS = ["txt", "md", "csv", "tsv", "json", "xml", "yaml", "yml", "log"]
 
-/** How the side panel shows a file by its name: a picture to mark up, a PDF, plain text; null to download it. */
+/** How the side panel shows a file. Null means download it. */
 export function previewOf(name: string): "image" | "pdf" | "text" | null {
   const kind = kindOf(name).toLowerCase()
   if (["png", "jpg", "jpeg", "webp"].includes(kind)) return "image"
@@ -35,8 +36,7 @@ export function previewOf(name: string): "image" | "pdf" | "text" | null {
   return TEXTS.includes(kind) ? "text" : null
 }
 
-/** `name`, numbered where another file has it, as the runtime numbers a message's files (attachments.py unique):
- * report.xlsx, report (2).xlsx. */
+/** Numbered like the runtime's attachments.py unique: report.xlsx, report (2).xlsx. */
 export function unique(name: string, taken: ReadonlySet<string>) {
   const dot = name.lastIndexOf(".")
   const [stem, extension] =
@@ -47,9 +47,8 @@ export function unique(name: string, taken: ReadonlySet<string>) {
   return chosen
 }
 
-/** Words as they were saved: UTF-16 by its byte order mark, UTF-8, or else Big5, as Taiwan's Excel saves a CSV. A
- * character cut off at the end of what was read is left out (streamed: its first bytes wait for the rest), not taken
- * for another encoding. */
+/** UTF-16 by its byte order mark, UTF-8, or else Big5, as Taiwan's Excel saves a CSV. A character cut off at the
+ * end is dropped rather than taken as a sign of another encoding. */
 export function decoded(bytes: ArrayBuffer): string {
   const [first, second] = new Uint8Array(bytes.slice(0, 2))
   const read = (encoding: string, fatal = false) =>
@@ -64,21 +63,19 @@ export function decoded(bytes: ArrayBuffer): string {
 }
 
 export type Attachment = {
-  key: string // this page's own, while it uploads
+  key: string // this page's id, used while it uploads
   name: string
   kind: "image" | "file"
-  preview: string | null // a small copy of the image, as a data URL, to keep with the draft
-  id: string | null // the upload's, once the runtime has it
-  // failed: may go if tried again; rejected: cannot go (unreadable, too large), only taken off
+  preview: string | null // a data URL kept with the draft
+  id: string | null // once the runtime has it
+  // failed: worth retrying. rejected: unreadable or too large, so it can only be removed.
   state: "uploading" | "ready" | "failed" | "rejected"
 }
 
-/** An attachment as its message shows it: the file the runtime kept it as; or, for one just sent from here whose log
- * has not come yet, no file and, for a photo, its preview (null while it has none). */
+/** `file` is the runtime's stored name, empty until the log arrives. A photo has its `preview` (null while none). */
 export type Shown = { file: string; name: string; preview?: string | null }
 
-/** What went with each message just sent from here, by its run, shown with it until its log names them. A few only:
- * the log comes a moment later. */
+/** By run, until its log names them a moment later, so only a few are kept. */
 const sent = new Map<string, Shown[]>()
 
 export function sentWith(run: string, attached?: Attachment[]): Shown[] {
@@ -94,11 +91,11 @@ export function sentWith(run: string, attached?: Attachment[]): Shown[] {
   return sent.get(run) ?? []
 }
 
-/** The file as it goes: an image larger than MAX_SIDE or MAX_BYTES is turned upright and shrunk, in its own format (as
- * the model sees it), or as WebP when that is still over MAX_BYTES (a PNG photo); anything else as it is. */
+/** An image over MAX_SIDE or MAX_BYTES is rotated upright and shrunk in its own format, or as WebP if still too
+ * large (a PNG photo). */
 async function prepared(file: File): Promise<Blob> {
   if (!isPhoto(file.type)) return file
-  const bitmap = await createImageBitmap(file) // turned upright by its EXIF orientation
+  const bitmap = await createImageBitmap(file) // rotated upright by its EXIF orientation
   const scale = Math.min(1, MAX_SIDE / Math.max(bitmap.width, bitmap.height))
   if (scale === 1 && file.size <= MAX_BYTES) {
     bitmap.close()
@@ -116,10 +113,10 @@ async function prepared(file: File): Promise<Blob> {
     : canvas.convertToBlob({ type: "image/webp", quality: 0.85 })
 }
 
-// A preview fills a 56 tile at twice the pixels: its shorter side this long.
+// A preview fills a 56px tile at twice the pixels, so its shorter side is this long.
 const PREVIEW_SIDE = 112
 
-/** A small copy of an image for its tile, turned upright, as a data URL: small enough to keep with the draft. */
+/** Rotated upright, small enough to keep with the draft. */
 export async function thumbnail(file: File): Promise<string> {
   const bitmap = await createImageBitmap(file)
   const scale = Math.min(
@@ -141,13 +138,12 @@ export async function thumbnail(file: File): Promise<string> {
   })
 }
 
-/** Whether the file is too large to go, before it is sent: a photo is shrunk first, so only once it has been. */
+/** Photos are shrunk first, so they are checked after. */
 export function refused(file: File): boolean {
   return !isPhoto(file.type) && file.size > limit(file.type)
 }
 
-/** Why an upload failed, as the page says it: a file that cannot be read (the browser cannot open the image, or the
- * runtime turns it away) is "unreadable" and no use trying again; anything else, such as a lost connection, "failed". */
+/** "unreadable" (the browser or runtime can't read it) isn't worth retrying; "failed" (e.g. lost connection) is. */
 export function failure(error: unknown): "size" | "unreadable" | "failed" {
   if (error instanceof Error && error.message === "size") return "size"
   if (error instanceof ApiError)
@@ -156,14 +152,13 @@ export function failure(error: unknown): "size" | "unreadable" | "failed" {
       : error.status === 400
         ? "unreadable"
         : "failed"
-  // createImageBitmap's, for a file that is no image it can open.
+  // From createImageBitmap.
   if (error instanceof DOMException) return "unreadable"
   return "failed"
 }
 
-/** Uploads a prepared file; its id. */
 export async function uploaded(file: File): Promise<string> {
-  await file.slice(0, 1).arrayBuffer() // a dropped folder cannot be read: a DOMException, so unreadable
+  await file.slice(0, 1).arrayBuffer() // a dropped folder can't be read and throws a DOMException (unreadable)
   const blob = await prepared(file)
   if (blob.size > limit(file.type)) throw new Error("size")
   return (await api.upload(blob, file.name)).id

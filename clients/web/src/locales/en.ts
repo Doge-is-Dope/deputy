@@ -61,8 +61,11 @@ export const en: Messages = {
     deletedProject: (project) => `Project ${project} deleted`,
     // The deleted notice's button, and the memory notice's (memory/notices.tsx).
     restore: "Undo",
+    starred: "Starred",
+    star: "Star",
+    unstar: "Unstar",
     projects: "Projects",
-    recents: "Recents",
+    recents: "Tasks",
     newProject: "New project",
     newInProject: "New conversation in this project",
     noChats: "No chats",
@@ -145,6 +148,8 @@ export const en: Messages = {
     withdraw: "Delete",
     attachments: {
       add: "Add photos or files",
+      // The file long pasted text becomes.
+      pasted: "Pasted text.txt",
       remove: (name: string) => `Remove ${name}`,
       uploading: "Uploading",
       retry: "Upload again",
@@ -244,6 +249,9 @@ export const en: Messages = {
 
   notes: {
     userControl: "You took over the desktop; the agent is paused.",
+    searched: "Searched the web",
+    moreSources: (count: number) => `+${count} more`,
+    computerCreated: (name) => `Created computer “${name}”`,
     controlReturned: (duration) =>
       `Control is back (you had it for ${duration}); the agent looks at the screen again and carries on.`,
     interrupted: (action) =>
@@ -307,6 +315,11 @@ export const en: Messages = {
       done: (count: number) => `${count} done`,
     },
     thinking: "Thinking",
+    searching: "Searching the web",
+    compacting: "Organizing the earlier conversation",
+    // Under a long message of the user's, folded to its first lines.
+    showMore: "Show more",
+    showLess: "Show less",
     plan: "Plan", // the steps the main agent listed for the work
     busy: {
       model: "Thinking about the next step",
@@ -338,6 +351,7 @@ export const en: Messages = {
       cached: "Cache read",
       cacheWrite: "Cache write",
       output: "Output",
+      searches: "Web searches",
     },
     confirm: {
       approved: "You approved this step",
@@ -480,45 +494,59 @@ export const en: Messages = {
     codeRunner: "Code runner",
     computer: {
       loadFailed: "Couldn't load the computers.",
-      saveFailed: "Couldn't save the computer",
       deleteFailed: "Couldn't delete the computer",
+      cantCreate: "Couldn't create: ",
+      cantConnect: "Couldn't connect: ",
       busy: "A task is using this computer",
       disconnectFailed: "Couldn't disconnect",
       deleteAsk: (name: string) => `Delete “${name}”?`,
-      // Whether it is connected, and whether it has a saved password or Windows Tools URL.
+      // Whether it is connected, and whether it has a saved password or Windows Tools code.
       deleteDetail: (connected: boolean, secrets: boolean) =>
-        `${connected ? "It's disconnected first. " : ""}${secrets ? "Its saved password and Windows Tools URL go with it. " : ""}This can't be undone.`,
+        `${connected ? "It's disconnected first. " : ""}${secrets ? "Its saved password and Windows Tools code go with it. " : ""}This can't be undone.`,
+      deleteLocal: "This computer and the files on it are deleted for good.",
       add: "Add computer",
-      edit: "Edit computer",
       addAction: "Add",
+      createLinux: "Create Linux computer",
+      connectWindows: "Connect Windows computer…",
+      systems: { windows: "Windows", linux: "Linux" },
       // Folds away what most computers do without: a Windows domain.
       advanced: "Advanced",
       empty: "No computers yet",
-      emptyHint: "Add a Windows computer for the agent to work on.",
+      emptyHint: "Add a computer for the agent to work on.",
       other: "Other connections",
       failed: "Can't connect",
       name: "Name",
-      kinds: {
-        rdp: "Remote Desktop",
-        x11: "X display",
-      },
+      optional: "(optional)",
+      namePlaceholder: "e.g. Office PC",
       address: "Address",
-      addressHint: {
-        rdp: "Host name or IP, with :port if needed",
-        x11: "Display, e.g. :99",
-      },
+      addressPlaceholder: "e.g. 192.168.1.20",
       username: "User name",
       domain: "Domain",
       password: "Password",
-      // Under the password: where it is kept (storage/desktops.py seals it with CU_SECRET_KEY).
-      passwordHint:
-        "Encrypted and kept on the runtime. It's never shown again.",
-      tools: "Tools",
-      toolsUrl: "Windows Tools URL",
-      optional: "Optional",
-      keepSaved: "Saved; leave empty to keep",
+      toolsUrl: "Windows Tools code",
+      toolsPlaceholder: "https://…:8767/…",
+      cantSave: {
+        password: "Couldn't save the password: ",
+        tools: "Couldn't save the code: ",
+        computer: "Couldn't save: ",
+      },
+      notToolsCode: "it should look like https://…@host:8767/…",
+      reasons: {
+        unreachable: "Can't reach this computer",
+        sign_in_refused: "Wrong user name or password",
+        certificate_changed: "This computer's certificate changed",
+        no_secret_key: "The encryption key CU_SECRET_KEY isn't set",
+        no_password: "No password saved",
+        name_taken: "A computer has that name already",
+        launcher_off: "Not enabled on this host",
+        user_limit: "Limit reached (2)", // the runtime's MAX_LOCAL (desktops.py)
+        host_full: "The host is full",
+        start_failed: "Couldn't start",
+      },
       connect: "Connect",
       disconnect: "Disconnect",
+      shutDown: "Shut down",
+      rename: "Rename",
       more: (name: string) => `Options for ${name}`,
     },
     windows: "Windows",

@@ -1,4 +1,4 @@
-"""The main agent's question to the user: a card in the conversation, which the user's next message answers."""
+"""The main agent's question card; the user's next message answers it."""
 
 from typing import Annotated
 

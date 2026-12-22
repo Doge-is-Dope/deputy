@@ -1,4 +1,4 @@
-"""Coding tasks in the conversation's folder on the isolated code runner; files persist across its tasks."""
+"""Coding tasks, run in the conversation's folder on the isolated code runner, where files persist across tasks."""
 
 from langchain_core.messages import HumanMessage
 
@@ -9,31 +9,31 @@ from computer_use.agent.models import build_chat_model, chosen
 from computer_use.agent.subagent import Result, Subagent, TaskContext
 from computer_use.agent.trajectory import Trajectory
 from computer_use.sandbox import CodeRunner, CodeRunnerError
-from computer_use.tools.coding import Attached, coding_tools
+from computer_use.prompts import notes
+from computer_use.tools.coding import RunnerDropOff, coding_tools
 from computer_use.prompts.coding import ABOUT, CODING_PROMPT, working_folder, runner_unusable, stopped
 
 
 class CodingAgent(Subagent):
-    """The coding agent of one task, with fresh model context."""
-
     agent = "coding"
     name = "coding agent"
     about = ABOUT
 
-    def __init__(self, context: TaskContext, log: Trajectory, taught: str, runner: CodeRunner, attached: Attached):
+    def __init__(self, context: TaskContext, log: Trajectory, taught: str, runner: CodeRunner):
         super().__init__(context, log, taught)
-        self.runner, self.attached = runner, attached
+        self.runner = runner
 
     async def run(self, task: str, told: Inbox) -> Result:
         reason = ""
         try:
-            if not (status := await self.runner.status()).connected:  # down as it starts: nothing to try
+            if not (status := await self.runner.status()).connected:
                 raise CodeRunnerError(status.detail)
-            await self.attached.place()
+            # The latest file of every name, under the folder's attachments/.
+            files = notes.files_for_task(*await self.context.attached.place(RunnerDropOff(self.runner)))
             opening = self.opening(task, await self.context.blackboard.read(self.task_id))
             folder = f"/workspace/{self.context.thread}"
-            start = HumanMessage(content=f"{opening}\n\n{working_folder(folder)}")
-            await self.log.input(start, "task")
+            start = HumanMessage(content="\n\n".join(part for part in (opening, working_folder(folder), files) if part))
+            await self.log.input(start)
             choice = chosen(self.context.settings, self.agent, self.context.choices.agents)
             self.log.uses(choice.model, name=self.agent)
             reply = await self.invoke(

@@ -15,10 +15,8 @@ import { useOpenedSettings } from "@/lib/settings"
 
 const MODES: (keyof MemoryChoice)[] = ["learn", "use"]
 
-/** What the agent learned from the user's interventions: whether it learns and uses them (kept in this browser and sent
- * with each message, lib/choices.ts), and the user's own rules, told everywhere, to edit or delete, or all deleted. A
- * project's own are in its menu (ProjectMemoryDialog). A line in the conversation opens this page at its rule
- * (openMemory). */
+/** Switches for learning from interventions and using it (lib/choices.ts), and the user's own rules to edit or delete.
+ * A project's rules are in its menu (ProjectMemoryDialog). openMemory opens this page at a rule. */
 export function MemoryPage({ onClose }: { onClose?: () => void }) {
   const t = useT()
   const id = useId()
@@ -26,7 +24,7 @@ export function MemoryPage({ onClose }: { onClose?: () => void }) {
   const { list, failed } = useMemories()
   const opened = useOpenedSettings()
   useEffect(() => void loadMemories(), [])
-  // A deleted one goes at once; its notice puts it back (memoryDeleted).
+  // A deleted rule disappears at once; its notice can undo it (memoryDeleted).
   const rows = (list ?? []).filter((memory) => memory.project === null)
 
   return (
@@ -34,7 +32,7 @@ export function MemoryPage({ onClose }: { onClose?: () => void }) {
       <Section>
         <Rows>
           {MODES.map((mode) => {
-            // Named, then what it does in a muted line under it, as the approval modes are.
+            // The label, then what it does in a muted line below it, like the approval modes.
             const words = t.settings.memoryModes[mode]
             return (
               <label
@@ -100,10 +98,8 @@ export function MemoryPage({ onClose }: { onClose?: () => void }) {
   )
 }
 
-/** 刪除全部記憶, under the rules while there are any, its words on their column (pulled left by its
- * own padding, with no border on that side to add a pixel):
- * asked about first, as it cannot be undone.
- * The user's own only: a project's are kept, in its menu. */
+/** 刪除全部記憶, under the rules while there are any, its text lined up with theirs. Asks first, since it can't be
+ * undone. Deletes only the user's own rules, not projects'. */
 function ResetMemory() {
   const t = useT()
   const [asking, setAsking] = useState(false)

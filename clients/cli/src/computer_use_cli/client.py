@@ -1,7 +1,6 @@
-"""The runtime's HTTP API from outside it: what the command line and the eval reach a runtime through.
+"""A client for the runtime's HTTP API, used by the command line and the eval.
 
-Only the API and its event format are known here, nothing of the runtime's code, files or folders. The standard
-library is enough, so any Python can run it."""
+It knows only the API and its event format, and uses only the standard library so any Python can run it."""
 
 import http.client
 import json
@@ -17,14 +16,13 @@ from pathlib import Path
 from typing import BinaryIO
 
 DEFAULT_URL = "http://127.0.0.1:8000"
-# A file whose type its name does not say goes as any file: only the coding agent opens it.
+# Sent for files whose name gives no type. Only the coding agent opens those.
 ANY = "application/octet-stream"
-# The runtime's limits on what a message attaches. It answers a larger file before taking it, which a sender still
-# writing it sees as a broken pipe, so the size is checked here first.
+# The runtime's attachment limits. It refuses a larger file unread, which shows as a broken pipe, so we check first.
 MAX_FILES, MAX_KEPT = 5, 20 * 1024 * 1024
 # A stream sends a keepalive every 15 s, so a read that waits this long means the server is gone.
 READ_SECONDS = 60
-# How often a session in progress is looked at for its next log, while none of its logs streams.
+# How often to poll a running session for a new log while none of its logs is streaming.
 POLL_SECONDS = 0.5
 
 
@@ -39,8 +37,7 @@ class ApiError(RuntimeError):
 
 @dataclass(frozen=True)
 class Event:
-    """One server-sent event: a line of the run's record ("line", with its index), "draft", "delta", "done", or
-    "keepalive", which the server sends while nothing happens, so a reader can check the time."""
+    """One server-sent event of kind "line" (a record line, with its index), "draft", "delta", "done" or "keepalive"."""
 
     kind: str
     data: dict
@@ -55,7 +52,7 @@ def urllib_send(method: str, url: str, body: bytes | None, headers: dict[str, st
     request = urllib.request.Request(url, data=body, method=method, headers=headers)
     try:
         response = urllib.request.urlopen(request, timeout=READ_SECONDS)
-    except urllib.error.HTTPError as error:  # a response all the same: its body says why
+    except urllib.error.HTTPError as error:  # still a response, and its body says why
         return error.code, error
     except (urllib.error.URLError, http.client.HTTPException, OSError) as error:  # refused, reset, timed out
         raise ApiError(0, None, f"cannot reach the runtime at {url}: {getattr(error, 'reason', None) or error}") from None
@@ -63,7 +60,7 @@ def urllib_send(method: str, url: str, body: bytes | None, headers: dict[str, st
 
 
 def parse_sse(lines: Iterable[bytes]) -> Iterator[Event]:
-    """Server-sent events from the lines of a stream; a comment is a keepalive."""
+    """Parse server-sent events from a stream's lines. A comment line counts as a keepalive."""
     kind, index, data = None, None, []
     for raw in lines:
         line = raw.decode("utf-8").rstrip("\r\n")
@@ -85,8 +82,7 @@ def parse_sse(lines: Iterable[bytes]) -> Iterator[Event]:
 
 
 def files_of(events: Iterable[dict]) -> list[str]:
-    """The files a run's events name, in the order first named: screenshots of actions and approvals, and the
-    images in recorded messages."""
+    """The files a run's events name (action and approval screenshots, message images), in first-seen order."""
     names: list[str] = []
     for event in events:
         found = [event.get("screenshot")]
@@ -103,7 +99,7 @@ class Client:
     def __init__(self, url: str | None = None, send: Send = urllib_send, token: str | None = None):
         self.url = (url or os.environ.get("CU_API_URL") or DEFAULT_URL).rstrip("/")
         self._send = send
-        # A runtime that takes a token (CU_AUTH=token) is sent it with every request, from the variable it reads too.
+        # For a runtime with CU_AUTH=token, which reads the same CU_AUTH_TOKEN.
         self.token = token if token is not None else os.environ.get("CU_AUTH_TOKEN") or None
 
     def _open(self, method: str, path: str, body: dict | None = None, headers: dict[str, str] | None = None,
@@ -154,12 +150,10 @@ class Client:
         computers: list[str] | None = None, agents: dict[str, dict[str, str]] | None = None, commands: bool = True,
         attachments: list[str] | None = None,
     ) -> dict:
-        """Send a message: a new run ({"id", "thread"}), or one handed to its conversation's run in progress (with
-        "message"). `computers` are the saved computers it names, by id, whose work goes to them, connected as a task
-        needs one; `agents` chooses each agent's model and effort; `project` names the project a new conversation is
-        begun in, which the runtime makes if there is none by that name. Without `commands` the desktop agent runs none
-        on Windows, only the mouse and keyboard. `attachments` are ids `upload` gave; a message with them only starts a
-        run, so one sent while its conversation works is turned away (409)."""
+        """Start a run ({"id", "thread"}) or join the conversation's run in progress (reply has "message").
+        `computers` are saved computers, each connected when a task needs it. `project` is created if missing. Without
+        `commands` the desktop agent uses only mouse and keyboard on Windows. A message with `attachments` (`upload`
+        ids) can only start a run, so it gets 409 while the conversation is busy."""
         body: dict = {"goal": goal}
         if not commands:
             body["commands"] = False
@@ -170,23 +164,29 @@ class Client:
         return self._json("POST", "/api/runs", body)
 
     def desktops(self) -> dict:
-        """The saved computers ({"items", "connected"}: each as saved, and the ids of those connected); passwords never come back."""
+        """The saved computers ("items") and the ids of those connected ("connected"). Passwords are never returned."""
         return self._json("GET", "/api/desktops")
 
+    def create_desktop(self, fields: dict) -> dict:
+        """Add a computer under an id the server makes, with the fields save_desktop takes. A local one is refused
+        (ApiError, its `reason` a code) while none can be started."""
+        return self._json("POST", "/api/desktops", fields)
+
     def save_desktop(self, id: str, fields: dict) -> dict:
-        """Add or replace a saved computer: name, kind ("rdp" or "x11"), address, for RDP username, domain and
-        password, and tools_url; a missing password or tools_url keeps the saved one."""
-        return self._json("PUT", f"/api/desktops/{urllib.parse.quote(id, safe='')}", fields)
+        """Add or replace a saved computer. Its fields are name, kind ("rdp" or "local", kept as saved when left out: a
+        new id is a Windows computer over RDP), address, username, domain, password and tools_url. Leaving out password
+        or tools_url keeps the saved value. The reply's `reason` says why it cannot connect here, "" if it can."""
+        return self._json("PUT", f"/api/desktops/{_quoted(id)}", fields)
 
     def connect(self, id: str) -> dict:
-        return self._json("POST", f"/api/desktops/{urllib.parse.quote(id, safe='')}/connect")
+        return self._json("POST", f"/api/desktops/{_quoted(id)}/connect")
 
     def disconnect(self, id: str) -> dict:
         return self._json("POST", f"/api/desktops/{_quoted(id)}/disconnect")
 
     def upload(self, file: Path) -> str:
-        """Keep a file for a message to attach, typed by its name: its id. ApiError 400 or 413 says why it cannot go,
-        such as a picture over 2048 pixels on its long side, which the runtime does not shrink."""
+        """Upload a file for a message and return its id. ApiError 400 or 413 says why it was refused, such as an
+        image over 2048 pixels on its long side, which the runtime does not shrink."""
         if file.stat().st_size > MAX_KEPT:
             raise ApiError(413, None, f"{file.name} is over {MAX_KEPT // 2**20} MB")
         mime_type = mimetypes.guess_type(file.name)[0] or ANY
@@ -195,9 +195,8 @@ class Client:
                           data=file.read_bytes())["id"]
 
     def events(self, run: str, after: int = -1, full: bool = False) -> Iterator[Event]:
-        """The run's events after index `after`, as they come, until it ends ("done"); `full` keeps the model messages
-        the stream otherwise leaves out. A stream that ends without "done" was cut off: ask again from the last index
-        seen."""
+        """Stream the run's events after index `after` until "done". `full` adds the model messages. A stream that
+        ends without "done" was cut off: ask again from the last index seen."""
         headers = {"Last-Event-ID": str(after)} if after >= 0 else None
         stream = self._open("GET", f"/api/runs/{_quoted(run)}/events{'?full=1' if full else ''}", headers=headers)
         try:
@@ -205,17 +204,16 @@ class Client:
                 yield event
                 if event.kind == "done":
                     return
-        except (http.client.HTTPException, OSError):  # dropped: as cut off, so the caller asks again
+        except (http.client.HTTPException, OSError):  # a dropped connection counts as cut off
             return
         finally:
             stream.close()
 
     def record(self, run: str) -> list[dict]:
-        """A run's events so far, as its record keeps them."""
         return [event.data for event in self.events(run, full=True) if event.kind == "line"]
 
     def start_of(self, run: str) -> dict:
-        """A run's first event, which says its conversation and message, without waiting for it to end."""
+        """A run's first event (its conversation and message), without waiting for the run to end."""
         events = self.events(run)
         try:
             return next(event.data for event in events if event.kind == "line")
@@ -223,16 +221,15 @@ class Client:
             events.close()
 
     def runs(self, thread: str) -> list[dict]:
-        """A conversation's logs, oldest first: its turns' and its tasks', each with its session."""
+        """A conversation's logs (its turns and its tasks), oldest first, each with its session."""
         return self._json("GET", f"/api/conversations/{_quoted(thread)}/runs")
 
     def stop(self, thread: str) -> None:
-        """Stop the conversation's session in progress: the main agent's turn and every task."""
+        """Stop the conversation's session in progress, both the main agent's turn and every task."""
         self._json("POST", f"/api/conversations/{_quoted(thread)}/stop", {})
 
     def stop_run(self, run: str) -> None:
-        """Stop one log in progress: an agent's task (the others and the main agent go on), or the main agent's turn
-        (its reply; the tasks go on). ApiError 409 when it is not in progress."""
+        """Stop one log in progress; everything else in the session goes on. ApiError 409 if it is not in progress."""
         self._json("POST", f"/api/runs/{_quoted(run)}/stop", {})
 
     def control(self, desktop: str, owner: str) -> dict:
@@ -252,8 +249,8 @@ class Client:
         return self._bytes(f"/api/runs/{_quoted(run)}/files/{_quoted(name)}")
 
     def export(self, run: str, folder: Path) -> tuple[list[dict], list[str]]:
-        """Write a run's record and its files to `folder`, as steps.jsonl beside its screenshots: its events and the
-        names of the files written. A file the run names but the runtime does not have is left out."""
+        """Write a run's record to `folder` as steps.jsonl with its files beside it, skipping files the runtime lacks.
+        Return the events and the names of the files written."""
         events = self.record(run)
         folder.mkdir(parents=True, exist_ok=True)
         lines = "".join(json.dumps(event, ensure_ascii=False) + "\n" for event in events)
@@ -270,8 +267,7 @@ class Client:
         return events, written
 
     def export_session(self, run: str, folder: Path) -> tuple[list[dict], list[str]]:
-        """Write every log of the session `run` began to `folder`, each in a folder of its own named by its id: the
-        events of all of them and the names of the files written."""
+        """Export every log of the session `run` started into `folder`/<log id>. Return all events and files written."""
         thread = self.start_of(run)["thread"]
         events, written = [], []
         for log in [each["id"] for each in self.runs(thread) if each.get("session") == run]:
@@ -282,20 +278,18 @@ class Client:
 
 
 class Follow:
-    """What a session logs until it is quiet: the main agent's turns and the tasks they hand over, given by the id of
-    its first turn (`run`). Each log is followed to its end, then the next, in the order they began, so a turn's lines
-    come together; a stream cut off goes on from its last line, and so does `lines` called again after an
-    interrupt."""
+    """Follows a session's logs (main agent turns and their tasks) until it goes quiet. `run` is its first turn's id.
+    Logs are read to their end one at a time, in start order, so a turn's lines stay together. A cut-off stream, or
+    `lines` called again after an interrupt, resumes from the last line."""
 
     def __init__(self, client: Client, run: str, sleep: Callable[[float], None] = time.sleep):
         self.client, self.run, self.sleep = client, run, sleep
-        self.thread: str | None = None  # its conversation, once its first line says it
+        self.thread: str | None = None  # known once the first line arrives
         self.logs = [run]  # in the order they began
-        self.seen: dict[str, int] = {}  # each log's last line so far
+        self.seen: dict[str, int] = {}  # index of the last line seen, per log
         self.ended: set[str] = set()
 
     def lines(self) -> Iterator[tuple[str, dict]]:
-        """Each line as it comes, with the id of its log."""
         while True:
             log = next((each for each in self.logs if each not in self.ended), None)
             if log is None:
@@ -312,8 +306,7 @@ class Follow:
                     self.ended.add(log)
 
     def more(self) -> bool:
-        """Whether the session began a log not followed yet; while it is in progress without one, it is looked at
-        again."""
+        """Whether the session started a log not yet followed. Keeps polling while it runs with no new log."""
         while True:
             going = any(each.get("run") == self.run for each in self.client.status().get("running", []))
             found = sorted(
@@ -329,7 +322,7 @@ class Follow:
 
 
 def desktop_of(status: dict, id: str | None = None) -> dict:
-    """The connected desktop `id` as `status` lists it, else the only one connected; ValueError saying why not."""
+    """The connected desktop `id` from `status`, else the only connected one. Raises ValueError saying why if none."""
     connected = status["desktops"]
     if id is not None:
         if found := next((each for each in connected if each["id"] == id), None):

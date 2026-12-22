@@ -25,9 +25,8 @@ import { store } from "@/lib/store"
 
 const KEY = "draft-attachments"
 
-/** What is attached to each conversation's message being written (use-drafts' keys), kept as its words are: for this
- * tab, so switching conversations or reloading the page leaves them where they were. Only what has uploaded is stored:
- * one still on its way when the page reloads is gone. */
+/** By use-drafts' keys, kept for this tab like the draft text. Only finished uploads are stored; one still uploading
+ * on reload is lost. */
 const attached = store<Record<string, Attachment[]>>(
   (() => {
     try {
@@ -38,7 +37,7 @@ const attached = store<Record<string, Attachment[]>>(
     }
   })()
 )
-// The files themselves, to send again after a failure: for this visit only.
+// For retrying a failed upload; this visit only.
 const files = new Map<string, File>()
 
 function edit(draft: string, change: (list: Attachment[]) => Attachment[]) {
@@ -55,11 +54,11 @@ function edit(draft: string, change: (list: Attachment[]) => Attachment[]) {
   try {
     sessionStorage.setItem(KEY, JSON.stringify(kept))
   } catch {
-    // Not stored; they still hold until the page reloads.
+    // Not stored; they hold until reload.
   }
 }
 
-/** What is attached to the message being written in `draft`'s composer: each file uploads as soon as it is added. */
+/** Each file uploads as soon as it is added. */
 export function useAttachments(draft: string) {
   const t = useT()
   const list =
@@ -69,7 +68,7 @@ export function useAttachments(draft: string) {
       all.map((each) => (each.key === key ? { ...each, ...change } : each))
     )
 
-  // A failure is said once, in a notice; the tile stays, with a way to try again only where that can help.
+  // A failure gets one notice; the tile stays, with a retry only where it can help.
   function send(key: string, file: File) {
     update(key, { state: "uploading" })
     uploaded(file).then(
@@ -88,14 +87,13 @@ export function useAttachments(draft: string) {
     )
   }
 
-  // A tile for the file, as it starts to upload; its preview comes once made.
   function taken(file: File, key: string = randomId()): Attachment {
     files.set(key, file)
     const image = isPhoto(file.type)
     if (image)
       thumbnail(file).then(
         (preview) => update(key, { preview }),
-        () => {} // a file that is no image after all: its tile stays plain
+        () => {} // not an image after all
       )
     return {
       key,
@@ -107,8 +105,7 @@ export function useAttachments(draft: string) {
     }
   }
 
-  // Under a name no other tile has, numbered as the model would get it (unique), so its name on the tile is the one
-  // the model gets, and a picture's comments in the message are labelled by it.
+  // Numbered as the model will see it (unique), which labels the tile and the picture's comments.
   function named(file: File, others: Attachment[]) {
     const name = unique(file.name, new Set(others.map((each) => each.name)))
     return name === file.name
@@ -119,7 +116,6 @@ export function useAttachments(draft: string) {
         })
   }
 
-  /** Files added as tiles, after those there: the tiles they became. */
   function add(picked: File[]) {
     const room = MAX_FILES - list.length
     if (picked.length > room) showError(t.composer.attachments.many(MAX_FILES))
@@ -136,8 +132,7 @@ export function useAttachments(draft: string) {
     return added
   }
 
-  /** The tile's file changed for another (its marked-up copy), in its place and under its key, so what shows it goes
-   * on showing it: the tile it became. */
+  /** Swaps in the marked-up copy under the same key, so whatever shows the tile keeps showing it. */
   function replace(key: string, file: File) {
     const tile = taken(
       named(
@@ -166,7 +161,7 @@ export function useAttachments(draft: string) {
     replace,
     remove,
     retry: (key: string) => send(key, files.get(key)!),
-    // Only what a message took: a file added while it was being sent stays for the next.
+    // A file added while sending stays for the next message.
     clear: (sent: readonly Attachment[]) => {
       const keys = new Set(sent.map((each) => each.key))
       for (const key of keys) files.delete(key)
@@ -177,7 +172,6 @@ export function useAttachments(draft: string) {
   }
 }
 
-/** What was dropped: its files, and whether a folder was among them. */
 function dropped(data: DataTransfer) {
   const files: File[] = []
   let folder = false
@@ -192,8 +186,8 @@ function dropped(data: DataTransfer) {
   return { files, folder }
 }
 
-/** Files dragged over the page: dropped anywhere, they are attached while `enabled`; never opened in place of the app.
- * A folder cannot be: it is left out, with a notice. Whether files are over the page now, to show where they would go. */
+/** Files dropped anywhere attach while `enabled` and never replace the app; folders are left out with a notice.
+ * Returns whether files are over the page now. */
 export function useFileDrop(
   enabled: boolean,
   onFiles: (files: File[]) => void
@@ -206,7 +200,7 @@ export function useFileDrop(
     if (files.length) onFiles(files)
   })
   useEffect(() => {
-    // Entering a child fires before leaving its parent: over the page while more were entered than left.
+    // Entering a child fires before leaving its parent, so count enters against leaves.
     let depth = 0
     const files = (event: DragEvent) =>
       event.dataTransfer?.types.includes("Files") ?? false

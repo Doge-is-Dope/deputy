@@ -29,10 +29,8 @@ import {
 } from "@/lib/memory"
 import { runHref } from "@/lib/route"
 
-/** The rules, one row each: its rule and, muted under it, when it applies and when it was learned; `item` opened at,
- * from the conversation. Rows only: where they are shown draws the lines between them (the settings' memory page, the
- * project's dialog). Their source conversations named as the sidebar names them, generically
- * until known. */
+/** The rules, one row each; `item` is the one opened from the conversation. Rows only: the container draws the lines.
+ * Source conversations are named as the sidebar names them, generically until known. */
 export function MemoryList({
   memories,
   item,
@@ -44,7 +42,7 @@ export function MemoryList({
 }) {
   const [titles, setTitles] = useState(new Map<string, string>())
   useEffect(() => {
-    // The latest, a full page: a rule's source older than those goes unnamed.
+    // The latest full page of conversations. A rule whose source is older than those stays unnamed.
     api.conversations({ limit: MAX_PAGE }).then(
       (page) =>
         setTitles(new Map(page.items.map((each) => [each.id, nameOf(each)]))),
@@ -62,9 +60,8 @@ export function MemoryList({
   ))
 }
 
-/** One rule, with when it applies and when it was learned under it; opened, its whole text, why, and the conversation
- * it was learned in. Its menu edits it in place, or deletes it to a notice that puts it back. Opened at from the
- * conversation, it is open, scrolls into view and lights up a moment. */
+/** One rule, with when it applies and was learned. Opened, it shows its whole text, why, and its source conversation.
+ * Its menu edits or deletes it. Opened from the conversation, it starts open, scrolled into view and highlighted. */
 function MemoryRow({
   memory,
   source,
@@ -119,7 +116,7 @@ function MemoryRow({
     if (await act(() => forgetMemory(memory.id))) memoryDeleted(t, memory.id)
   }
 
-  // The divider between rules is on the outer box, square; the light, rounded, on the inner one, so the line runs straight.
+  // The divider is on the outer, square box and the highlight on the inner, rounded one, so the line runs straight.
   return (
     <div ref={row} data-memory={memory.id} className="py-1">
       <div
@@ -129,7 +126,6 @@ function MemoryRow({
         )}
       >
         {editing ? (
-          // Each field under its name, the buttons after them at the right.
           <form
             className="flex flex-col gap-3 py-1"
             onSubmit={(event) => {
@@ -183,7 +179,7 @@ function MemoryRow({
               onOpenChange={setOpen}
               className="min-w-0 flex-1"
             >
-              {/* Two lines at most until opened. */}
+              {/* At most two lines until opened. */}
               <CollapsibleTrigger className="block w-full rounded-sm text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
                 <span
                   className={cn("block break-words", !open && "line-clamp-2")}
@@ -219,7 +215,7 @@ function MemoryRow({
                 </dl>
               </CollapsibleContent>
             </Collapsible>
-            {/* Its icon ends where the rows' words do. */}
+            {/* The icon ends where the rows' text ends. */}
             <DropdownMenu>
               <DropdownMenuTrigger
                 render={

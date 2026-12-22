@@ -1,10 +1,9 @@
 """Build a task's starting state on Windows through the RDP clipboard, without the agent.
 
-eval.py runs this inside the container with a marker and the desktop's id as arguments and the task's setup steps as
-JSON on stdin. The steps become one PowerShell script (setup_script), which Win+R starts from the clipboard; it answers
-through the clipboard with "<marker> ok" or "<marker> failed: <error>". The script holds the desktop's run lock
-throughout, as a run does, so nothing else types on the desktop meanwhile. Prints JSON with ok/detail, and busy when
-another holder has the lock."""
+eval.py runs this in the container with a marker and the desktop's id as arguments, and the steps as JSON on stdin.
+Win+R starts their PowerShell script (setup_script) from the clipboard, and it replies there with "<marker> ok" or
+"<marker> failed: <error>". The desktop's run lock is held throughout, so nothing else types meanwhile. Prints JSON
+with ok and detail, plus busy when another holder has the lock."""
 
 import asyncio
 import base64
@@ -18,13 +17,12 @@ from computer_use.desktop.control import DesktopBusy, RunLock
 
 # Short enough for the Run dialog (259 characters); the script itself has no length limit.
 BOOTSTRAP = 'powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command "iex (Get-Clipboard -Raw)"'
-REPLY_TIMEOUT = 180  # downloads included
+REPLY_TIMEOUT = 180  # long enough for downloads
 SETTLE_SECONDS = 2.0  # the screen must stay the same this long before the task starts
 SETTLE_TIMEOUT = 30.0
-HOLDER = "eval setup"  # what the run lock names while the script has the desktop, as /api/status shows it
+HOLDER = "eval setup"  # the run lock's holder while the script has the desktop, as /api/status shows it
 
-# $docs and $desktop are the user's Documents and Desktop folders, wherever they are redirected (OneDrive); $ev is
-# C:\ev, where the tasks keep their files (step_script).
+# $docs and $desktop follow folder redirection (OneDrive). $ev is C:\ev, where the tasks keep their files.
 SETUP_SCRIPT = """\
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -49,18 +47,15 @@ def ps(text: str) -> str:
 
 
 def step_script(step: dict) -> str:
-    """One setup step as PowerShell: start an app or URL (target, args); close every window (close-windows); set a
-    registry value (key, name, value: a DWORD), or reset a Store app's data (package), to put back a setting an earlier
-    run changed; or, on a path under ev/ (C:\\ev), docs/ or desktop/, folder, download (url), file (empty, or with
-    text), recycle, or open (a file in its app, a folder in Explorer). The tasks keep their files in C:\\ev: antivirus
-    software can block a script from writing to Documents and the Desktop, which apps and Explorer still may."""
+    """One setup step as PowerShell. Paths start with ev/ (C:\\ev), docs/ or desktop/. registry and reset-app undo
+    an earlier run's changes. Files go in C:\\ev: some machines block scripts (not apps) from writing to Documents."""
     if step["type"] == "start":
         args = step.get("args")
         return f"Start-Process {ps(step['target'])}" + (f" -ArgumentList {', '.join(map(ps, args))}" if args else "")
-    if step["type"] == "reset-app":  # as Settings > Apps > Reset does; the app needs a moment before it starts again
+    if step["type"] == "reset-app":  # like Settings > Apps > Reset. The app needs a moment before it can restart.
         return f"Get-AppxPackage {ps(step['package'])} | Reset-AppxPackage; Start-Sleep -Seconds 3"
-    if step["type"] == "close-windows":  # without saving: ask each app to close, then end the ones a prompt holds open
-        # Not the desktop, nor the console this script runs in.
+    if step["type"] == "close-windows":  # without saving: ask apps to close, then kill those a prompt holds open
+        # Skip the desktop shell and the console this script runs in.
         return (
             "$keep = 'explorer', 'powershell', 'WindowsTerminal', 'OpenConsole', 'conhost'; "
             "(New-Object -ComObject Shell.Application).Windows() | ForEach-Object { $_.Quit() }; "
@@ -116,7 +111,7 @@ def set_clipboard(display: str, text: str) -> None:
 
 
 async def settle(computer) -> None:
-    """Wait until the screen stops changing: an app the script opened has finished drawing."""
+    """Wait until the screen stops changing, so the apps the script opened have finished drawing."""
     deadline = time.monotonic() + SETTLE_TIMEOUT
     last, still_since = (await computer.screenshot()).png, time.monotonic()
     while time.monotonic() < deadline and time.monotonic() - still_since < SETTLE_SECONDS:
@@ -127,22 +122,25 @@ async def settle(computer) -> None:
 
 
 async def main(marker: str, id: str, steps: list[dict]) -> dict:
-    # Imported here: eval.py imports this file on the Mac only to build and check scripts.
-    from computer_use.adapters import build_desktops, build_stores
-    from computer_use.config import get_settings
+    # Imported here because eval.py imports this file on the Mac only to build and check scripts.
+    from computer_use.adapters import build_desktops, build_stores  # noqa: PLC0415
+    from computer_use.config import get_settings  # noqa: PLC0415
 
     settings = get_settings()
     desktops = build_desktops(settings, build_stores(settings).desktops)
-    desktop = await desktops.get(id)  # as the runtime connected it
-    if desktop is None:
-        return {"ok": False, "detail": f"{id} is not connected: connect the Windows computer first"}
+    # As the runtime connected it. The eval drives one person's computers, so the id alone finds it; if several people
+    # have one of that id, typing into a guess could reach someone else's.
+    found = [each for each in await desktops.connected() if each.spec.id == id]
+    if len(found) != 1:
+        return {"ok": False, "detail": f"{id} is connected for several users: the eval needs one" if found
+                else f"{id} is not connected: connect the Windows computer first"}
+    desktop, = found
     display = (desktop.folder / "display").read_text().strip()
-    return await setup(desktop.computer, display, desktops.lock(id), marker, steps)
+    return await setup(desktop.computer, display, desktops.lock(desktop.user, id), marker, steps)
 
 
 async def setup(computer, display: str, lock: RunLock, marker: str, steps: list[dict]) -> dict:
-    """Start the steps' script and wait for its reply, holding `lock`; busy, without a key pressed, if another run or
-    tool has it."""
+    """Start the steps' script under `lock` and wait for its reply. If the lock is held, return busy before typing."""
     try:
         lock.acquire(HOLDER)
     except DesktopBusy as error:

@@ -1,5 +1,5 @@
-// Marks drawn over an image the user attached: pen strokes and shapes in the image's own pixels, so the copy made
-// from them (flattened) has them where they were drawn at any size it is shown; and comments, sent as words.
+// Marks over an attached image, in the image's own pixels so the flattened copy matches at any display size.
+// Comments are sent as text.
 
 import { getStroke } from "perfect-freehand"
 
@@ -7,7 +7,7 @@ import { randomId } from "@/lib/id"
 
 export type Point = [number, number]
 
-// Fixed sRGB colours, not the theme's: they go into the file.
+// Fixed sRGB colours, not the theme's, since they go into the file.
 export const COLORS = {
   red: "#ff3b30",
   yellow: "#ffcc00",
@@ -28,17 +28,16 @@ export type Mark =
       points: [number, number, number][]
     }
   | { id: string; kind: Shape; color: Color; from: Point; to: Point }
-  // A note on a spot of the picture: shown as a numbered pin while marking up, and sent as words with the message.
-  // Never drawn into the picture, so its spot is in shares of the picture's width and height (0 to 1), the same on
-  // the picture and on a smaller copy of it, as the message gives it.
+  // A numbered pin, sent as text and never drawn in. Its spot is a fraction (0 to 1) of width and height, the same on
+  // any copy of the picture.
   | { id: string; kind: "comment"; at: Point; text: string }
 
-/** What is drawn, and what was before each change (to undo it) and after each undone (to redo it). */
+/** `past` and `future` hold the marks for undo and redo. */
 export type Markup = { marks: Mark[]; past: Mark[][]; future: Mark[][] }
 
 export const EMPTY: Markup = { marks: [], past: [], future: [] }
 
-/** One finished gesture: the marks as it leaves them. */
+/** Records one finished gesture. */
 export function applied(markup: Markup, marks: Mark[]): Markup {
   return { marks, past: [...markup.past, markup.marks], future: [] }
 }
@@ -59,7 +58,7 @@ export function redone(markup: Markup): Markup {
   return { marks: after, past: [...markup.past, markup.marks], future: rest }
 }
 
-/** One line's width for an image: from its long side, so it keeps its share of it. */
+/** Line width as a fixed share of the image's long side. */
 export function sizesFor(width: number, height: number) {
   return { line: Math.max(2, Math.round(Math.max(width, height) * 0.004)) }
 }
@@ -67,7 +66,7 @@ export type Sizes = ReturnType<typeof sizesFor>
 
 const n = (value: number) => Math.round(value * 100) / 100
 
-/** A pen stroke's outline, filled: smoothed and thinned as it speeds up. */
+/** A pen stroke's filled outline, smoothed and thinner where the pen moves faster. */
 export function strokePath(points: [number, number, number][], line: number) {
   const outline = getStroke(points, {
     size: line * 1.6,
@@ -77,7 +76,7 @@ export function strokePath(points: [number, number, number][], line: number) {
     simulatePressure: true,
   })
   if (outline.length < 2) return ""
-  // Through the midpoints between the outline's points, each a curve's end, the points themselves its control.
+  // Curves end at midpoints between outline points, which serve as control points.
   const [first, ...rest] = outline
   const parts = [`M${n(first[0])} ${n(first[1])}Q`]
   for (const [index, [x, y]] of outline.entries()) {
@@ -87,7 +86,7 @@ export function strokePath(points: [number, number, number][], line: number) {
   return `${parts.join(" ")}Z`
 }
 
-/** Where a shape dragged out with Shift held ends: a square or a circle, or an arrow at a multiple of 45°. */
+/** With Shift: a square or circle, or an arrow at a multiple of 45°. */
 export function constrained(
   kind: Shape,
   [x1, y1]: Point,
@@ -105,7 +104,7 @@ export function constrained(
   return [x1 + Math.cos(angle) * length, y1 + Math.sin(angle) * length]
 }
 
-/** A shape's line, stroked: the arrow's head opens 30° either side, its length from the line's width. */
+/** The arrowhead opens 30° each side; its length comes from the line width. */
 export function shapePath(
   kind: Shape,
   [x1, y1]: Point,
@@ -113,7 +112,7 @@ export function shapePath(
   line: number
 ) {
   if (kind === "rect") {
-    // Its corners rounded as the tool's icon is, three lines' width, never past half its shorter side.
+    // Corners rounded like the tool's icon: three line widths, never more than half the shorter side.
     const left = Math.min(x1, x2)
     const top = Math.min(y1, y2)
     const right = Math.max(x1, x2)
@@ -140,32 +139,29 @@ export function shapePath(
 export type Comment = Extract<Mark, { kind: "comment" }>
 export type Drawn = Exclude<Mark, Comment>
 
-/** What goes into the picture: everything but its comments. */
 export const drawnOf = (marks: Mark[]) =>
   marks.filter((mark): mark is Drawn => mark.kind !== "comment")
 
-/** The comments, in the order they were put down, as they are numbered. */
+/** In placing order, which is their numbering. */
 export const commentsOf = (marks: Mark[]) =>
   marks.filter((mark): mark is Comment => mark.kind === "comment")
 
 const percent = (share: number) => `${(share * 100).toFixed(1)}%`
 
 const heading = (name: string) => `${name}：`
-// A picture's heading as the user may have retyped it: either colon, spaces around.
+// Matches a retyped heading too: either colon, any spaces.
 const headed = (line: string, name: string) => {
   const words = line.trim()
   return /[:：]$/.test(words) && words.slice(0, -1).trimEnd() === name
 }
-// One comment as the message words it: its number, where it is in shares of the picture, its words;
-// read back with the spaces a hand may have changed. Words on more lines than one go on under it, set in, so they
-// still read as its own.
+// A comment as written: number, position in percent, text. Read back allowing for retyped spaces; further lines
+// are indented under it.
 const WORDED =
   /^\d+\.\s*\(x:\s*(-?\d+(?:\.\d+)?)%,\s*y:\s*(-?\d+(?:\.\d+)?)%\)\s?(.*)$/
 const INDENT = "   "
 const within = (share: number) => Math.min(1, Math.max(0, share))
 
-/** The comments on picture `name` in `draft`'s lines, as written: under its last heading, blank lines between them
- * passed over; `end` is after the last of them. */
+/** Under the picture's last heading, skipping blank lines. `end` is the line after the last comment. */
 function placeOf(lines: string[], name: string) {
   const top = lines.findLastIndex((line) => headed(line, name))
   const found: { x: number; y: number; text: string }[] = []
@@ -188,19 +184,18 @@ function placeOf(lines: string[], name: string) {
   return { top, end, found }
 }
 
-/** The comments on picture `name` already in `draft`, read back as pins: the draft is where they are kept, so what
- * was changed there is what shows. */
+/** Read back as pins: the draft is where comments are kept, so edits there are what shows. */
 export function commentsIn(draft: string, name: string): Comment[] {
   return placeOf(draft.split("\n"), name).found.map(({ x, y, text }) => ({
     id: randomId(),
     kind: "comment",
-    at: [within(x / 100), within(y / 100)], // on the picture, wherever a hand put it
+    at: [within(x / 100), within(y / 100)], // kept on the picture, whatever the text says
     text,
   }))
 }
 
-/** `draft` with the comments on the picture the model receives as `name`, numbered under its name: in place of those
- * it had (commentsIn), or at the end after a blank line. With none left, its heading goes too. */
+/** Comments numbered under `name`, replacing the old ones (commentsIn) or appended after a blank line. With none
+ * left, the heading goes too. */
 export function withComments(draft: string, marks: Mark[], name: string) {
   const comments = commentsOf(marks).map(
     ({ at: [x, y], text }, index) =>
@@ -217,7 +212,6 @@ export function withComments(draft: string, marks: Mark[], name: string) {
     return [...lines.slice(0, top + 1), ...comments, ...lines.slice(end)].join(
       "\n"
     )
-  // And the blank line that set it apart.
   const before = lines.slice(0, top)
   const after = lines.slice(end)
   if (before.at(-1) === "") before.pop()
@@ -225,19 +219,19 @@ export function withComments(draft: string, marks: Mark[], name: string) {
   return [...before, ...after].join("\n")
 }
 
-/** `draft` with a picture's comments labelled now by the name its copy goes as. */
+/** Relabels a picture's comments with the name its copy is sent under. */
 export const relabelled = (draft: string, from: string, to: string) =>
   draft
     .split("\n")
     .map((line) => (headed(line, from) ? heading(to) : line))
     .join("\n")
 
-/** How far in a view is zoomed, and where it has been moved: its content scaled from its top left, then shifted. */
+/** Scaled from the top left, then shifted. */
 export type View = { scale: number; x: number; y: number }
 export const UNZOOMED: View = { scale: 1, x: 0, y: 0 }
 export const MAX_SCALE = 8
 
-/** Kept so the content still covers the box it is shown in: never smaller, never moved off an edge. */
+/** The content still covers its box: never smaller, never off an edge. */
 export function held(view: View, width: number, height: number): View {
   const scale = Math.min(MAX_SCALE, Math.max(1, view.scale))
   const clamp = (value: number, size: number) =>
@@ -245,7 +239,7 @@ export function held(view: View, width: number, height: number): View {
   return { scale, x: clamp(view.x, width), y: clamp(view.y, height) }
 }
 
-/** Zoomed by `factor` about `at` (in the box), which stays where it is. */
+/** `at` (in the box) stays in place. */
 export function zoomedAt(
   view: View,
   factor: number,
@@ -262,15 +256,14 @@ export function zoomedAt(
   )
 }
 
-/** The marked-up copy's name: the image's, marked once, as a PNG. */
+/** The image's name, marked once, as a PNG. */
 export function markupName(name: string) {
   const dot = name.lastIndexOf(".")
   const stem = (dot > 0 ? name.slice(0, dot) : name).replace(/-markup$/, "")
   return `${stem}-markup.png`
 }
 
-/** The image with its strokes and shapes drawn into it, at its own size, as a PNG file: the same paths the page
- * draws. */
+/** Strokes and shapes drawn in at full size, as a PNG, with the paths the page draws. */
 export async function flattened(
   image: Blob,
   marks: Drawn[],

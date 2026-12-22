@@ -252,10 +252,10 @@ async def test_a_command_that_hangs_is_stopped_and_fails():
 
 
 async def test_a_screenshot_without_a_display_fails_as_the_desktop(monkeypatch):
-    def no_display(xdisplay):
+    def no_display(name):
         raise OSError("X connection failed: error 1")
 
-    monkeypatch.setattr(computer_use.computers.x11.ImageGrab, "grab", no_display)
+    monkeypatch.setattr(computer_use.computers.x11.xlib, "Display", no_display)
     with pytest.raises(ComputerError, match="screenshot failed: X connection failed"):
         await RdpComputer(":1").screenshot()
 
@@ -305,10 +305,10 @@ async def test_screen_watcher_removes_its_reader_and_closes_partial_initializati
     try:
         if unsupported_damage:
             with pytest.raises(RuntimeError, match="no damage extension"):
-                ScreenChanges(":1")
+                ScreenChanges.watch(":1")
             assert disposed == ["connection"]
         else:
-            watcher = ScreenChanges(":1")
+            watcher = ScreenChanges(*ScreenChanges.watch(":1"))
             waiting = asyncio.create_task(watcher.after(0, 10))
             await asyncio.sleep(0)
             watcher.close()
@@ -326,7 +326,7 @@ async def test_status_says_the_sign_in_failed_once_the_launcher_stopped_retrying
     status = await RdpComputer(":1", tmp_path / "rdp-keyboard").status()
     assert not status.connected
     assert "SIGN-IN FAILED (ERRCONNECT_LOGON_FAILURE)" in status.detail and "user and password" in status.detail
-    assert status.final
+    assert (status.final, status.reason) == (True, "sign_in_refused")
 
 
 async def test_status_says_the_computer_did_not_answer_while_the_launcher_waits_to_try_again(tmp_path, monkeypatch):
@@ -337,6 +337,9 @@ async def test_status_says_the_computer_did_not_answer_while_the_launcher_waits_
     (tmp_path / "rdp-unreached").write_text("ERRCONNECT_CONNECT_FAILED\n")
     status = await computer.status()
     assert not status.connected and status.final and "ERRCONNECT_CONNECT_FAILED" in status.detail
+    assert status.reason == "unreachable"
+    (tmp_path / "rdp-unreached").write_text("ERRCONNECT_TLS_CONNECT_FAILED\n")  # not the certificate first trusted
+    assert (await computer.status()).reason == "certificate_changed"
 
 
 class Window:

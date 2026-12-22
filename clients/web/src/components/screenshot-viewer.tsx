@@ -14,18 +14,15 @@ import {
 } from "@/components/icons"
 import { useT } from "@/lib/i18n"
 
-// How long the pointer rests on a thumbnail before it shows, in milliseconds.
+// How long the pointer rests on a thumbnail before the preview shows, in milliseconds.
 const PEEK_DELAY = 400
 
-// The round buttons over the backdrop and, on a narrow screen, over the picture's edge: solid and light in both
-// themes. One that has nowhere to go is not there.
+// The round buttons over the backdrop, and over the picture's edge on narrow screens: solid and light in both themes.
+// A button with nowhere to go is hidden.
 const ROUND =
   "rounded-full bg-white/90 text-black hover:bg-white hover:text-black dark:hover:bg-white disabled:invisible"
 
-/**
- * A screen's thumbnail that shows the screen larger above it while the pointer rests on it;
- * `children` is the thumbnail's button, which opens the screen full size.
- */
+/** A thumbnail with a larger preview above it while hovered. `children` is its button, which opens it full size. */
 export function ScreenshotPeek({
   run,
   name,
@@ -35,8 +32,8 @@ export function ScreenshotPeek({
   name: string
   children: ReactElement
 }) {
-  // Closed by the click, which opens the viewer over it. Opened by the pointer only: the focus the viewer gives back as
-  // it closes does not bring it up again.
+  // A click closes it as it opens the viewer on top. Only hovering opens it, so the focus the viewer gives back as it
+  // closes doesn't bring it up again.
   const [open, setOpen] = useState(false)
   return (
     <PreviewCard.Root
@@ -58,7 +55,7 @@ export function ScreenshotPeek({
           className="isolate z-50"
         >
           <PreviewCard.Popup className="origin-(--transform-origin) overflow-hidden rounded-xl bg-muted shadow-lg ring-1 ring-foreground/10 duration-150 ease-(--ease-out) data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 motion-reduce:data-open:zoom-in-100 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 motion-reduce:data-closed:zoom-out-100">
-            {/* The full screenshot, not a smaller copy: one image on demand, so the viewer opens on it already loaded. */}
+            {/* The full screenshot, not a smaller copy: one image fetched on demand, so the viewer opens it loaded. */}
             <img
               src={screenshotUrl(run, name)}
               alt=""
@@ -75,8 +72,8 @@ export function ScreenshotPeek({
 }
 
 /**
- * A run's screenshots full screen over the page, one at a time: the arrow keys step through
- * them, Escape or a click beside the screen closes it. A picture that is not a run's file says where it is (`src`).
+ * A run's screenshots full screen, one at a time: arrow keys step, Escape or a click beside closes. A picture that
+ * isn't a run's file gives its own URL (`src`).
  */
 export function ScreenshotViewer({
   run,
@@ -85,12 +82,12 @@ export function ScreenshotViewer({
   onIndexChange,
 }: {
   run?: string
-  shots: (Shot & { src?: string })[]
+  shots: (Pick<Shot, "name" | "label"> & { src?: string })[]
   index: number | null
   onIndexChange: (index: number | null) => void
 }) {
   const t = useT()
-  // The screen last shown, kept while the viewer fades out.
+  // The last screenshot shown, kept while the viewer fades out.
   const [shown, setShown] = useState(index)
   if (index !== null && index !== shown) setShown(index)
   const shot = shown === null ? null : shots[shown]
@@ -126,7 +123,7 @@ export function ScreenshotViewer({
                 className="max-h-[calc(100dvh-7rem)] max-w-[calc(100vw-2rem)] rounded-lg bg-muted shadow-2xl sm:max-w-[calc(100vw-9rem)]"
               />
               <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center gap-2 px-4 pb-4 text-sm text-white">
-                {/* Which of how many first, so a long name that is cut never takes it with it. */}
+                {/* The position (n / total) comes first, so truncating a long name never cuts it off. */}
                 {many && (
                   <DialogPrimitive.Description className="shrink-0 text-white/60 tabular-nums">
                     {shown + 1} / {shots.length}

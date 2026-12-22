@@ -1,14 +1,10 @@
-// What the page's shaders (cursor-glow.ts, liquid-takeover.ts) share: each fragment shader paints one triangle that
-// covers the whole canvas.
+// Shared by cursor-glow.ts and liquid-takeover.ts: each fragment shader paints one triangle covering the canvas.
 
 const VERTEX = `attribute vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }`
 
 export type FullCanvas = { program: WebGLProgram; buffer: WebGLBuffer }
 
-/**
- * `fragment` linked with the full-canvas vertex shader, in use, with its triangle bound to `p`; null if the browser
- * can't build it, with whatever was made up to then let go again.
- */
+/** Binds the triangle to `p`. Null if the browser can't build it, after releasing what was made. */
 export function buildFullCanvas(
   gl: WebGLRenderingContext,
   fragment: string
@@ -28,7 +24,7 @@ export function buildFullCanvas(
     gl.compileShader(shader)
     const compiled = gl.getShaderParameter(shader, gl.COMPILE_STATUS)
     if (compiled) gl.attachShader(program, shader)
-    // Kept by the program while it lives, and let go with it.
+    // The program keeps it alive until released.
     gl.deleteShader(shader)
     if (!compiled) {
       gl.deleteProgram(program)
@@ -56,7 +52,7 @@ export function buildFullCanvas(
   return { program, buffer }
 }
 
-/** Lets go of what the GPU holds for a full-canvas program, unless the context is gone and took it already. */
+/** Releases the program, unless a lost context already freed it. */
 export function releaseFullCanvas(
   gl: WebGLRenderingContext,
   drawn: FullCanvas
@@ -66,5 +62,5 @@ export function releaseFullCanvas(
   gl.deleteProgram(drawn.program)
 }
 
-/** Canvas pixels per CSS pixel: the screen's, up to 2, past which the shaders cost more than anyone sees. */
+/** Capped at 2: beyond that the shaders cost more than anyone sees. */
 export const drawingRatio = () => Math.min(window.devicePixelRatio || 1, 2)

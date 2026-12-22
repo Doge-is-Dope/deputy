@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import io
 import itertools
 import json
@@ -31,7 +32,8 @@ from computer_use.agent.background import Background
 from computer_use.tools.desktop import desktop_tools
 from computer_use.desktop.actions import CONFIRMABLE
 from computer_use.agent.trajectory import Trajectory
-from computer_use.agent.history import in_call_order, with_media
+from computer_use.agent.history import in_call_order
+from computer_use.middleware.context import loaded
 from computer_use.middleware.common import without_screenshots
 from computer_use.computers import ComputerError, Frame, Status
 from computer_use.desktops import Desktop, Desktops
@@ -52,13 +54,13 @@ OBSERVE_CALL = {"type": "tool_call", "name": "screenshot", "args": {}, "id": "ca
 
 
 async def restore(store: Runs, run: str, record: dict) -> BaseMessage:
-    """A recorded message with its images read back from their files."""
-    return await with_media(store, run, messages_from_dict([record])[0])
+    """A recorded message with its media read back, as a task's agent holds it."""
+    return (await loaded(store, await store.thread(run), messages_from_dict([record])))[0]
 
 
 async def main_messages(store: Runs, run: str) -> list[BaseMessage]:
-    """The main agent's recorded messages in one run, in their original order."""
-    return [await restore(store, run, event["message"]) for event in await store.events(run)
+    """The main agent's recorded messages in one run, in their original order: it holds its media named, as logged."""
+    return [messages_from_dict([event["message"]])[0] for event in await store.events(run)
             if event.get("agent") == MAIN and "message" in event]
 
 
@@ -103,9 +105,11 @@ BIG = "openai:big"  # takes no "none" effort
 SMALL = "openai:small"
 OTHER = "anthropic:other"
 FAKE_MODELS = {
-    BIG: Model("Big", Price(input=2.00, cached=0.10, cache_write=2.50, output=10.00), LOW_TO_MAX),
-    SMALL: Model("Small", Price(input=0.10, cached=0.01, cache_write=0.125, output=0.50), ("none", *LOW_TO_MAX)),
-    OTHER: Model("Other", Price(input=4.00, cached=0.20, cache_write=5.00, output=20.00), LOW_TO_MAX),
+    BIG: Model("Big", Price(input=2.00, cached=0.10, cache_write=2.50, output=10.00, search=10.00), LOW_TO_MAX),
+    SMALL: Model(
+        "Small", Price(input=0.10, cached=0.01, cache_write=0.125, output=0.50, search=10.00), ("none", *LOW_TO_MAX)
+    ),
+    OTHER: Model("Other", Price(input=4.00, cached=0.20, cache_write=5.00, output=20.00, search=10.00), LOW_TO_MAX),
 }
 
 
@@ -227,7 +231,7 @@ TEST_DESKTOP = "test"  # the one desktop most tests drive
 
 def desktop_state(settings: Settings) -> Path:
     """Where the test desktop keeps its control, its step awaiting approval and its run lock."""
-    return settings.data_dir / "desktops" / TEST_DESKTOP
+    return settings.data_dir / "desktops" / LOCAL_USER / TEST_DESKTOP
 
 
 def run_lock(settings: Settings) -> RunLock:
@@ -247,8 +251,8 @@ class OneDesktop(Desktops):
 
     def __init__(self, computer, settings: Settings, tools=None):
         spec = DesktopSpec(TEST_DESKTOP, "Test", "rdp", ":1")
-        super().__init__(Path("/nonexistent"), desktop_state(settings).parent, OneStore(spec), None, None)
-        self.only = Desktop(spec, computer, tools, Path("/nonexistent"), desktop_state(settings))
+        super().__init__(Path("/nonexistent"), desktop_state(settings).parent.parent, OneStore(spec), None, None)
+        self.only = Desktop(LOCAL_USER, spec, computer, tools, None, Path("/nonexistent"), desktop_state(settings))
 
     async def connected(self):
         return [self.only]
@@ -258,7 +262,7 @@ class OneDesktop(Desktops):
             raise LookupError(f"no saved computer {id!r}")
         return self.only
 
-    async def disconnect(self, id):
+    async def disconnect(self, user, id):
         pass
 
     async def close(self):
@@ -305,6 +309,9 @@ class MemoryFileStore:
 
     async def put(self, key: str, data: bytes) -> None:
         self.kept[key] = data
+
+    async def exists(self, key: str) -> bool:
+        return key in self.kept
 
     async def get(self, key: str) -> bytes:
         try:
@@ -462,6 +469,18 @@ def tool_call(call_id, name, **args):
     return {"id": call_id, "name": name, "args": args, "type": "tool_call"}
 
 
+def attachment(name: str, data: bytes, mime_type: str = "application/octet-stream") -> dict:
+    """A file as a message brings it."""
+    return {"type": "file", "base64": base64.b64encode(data).decode(), "mime_type": mime_type, "filename": name}
+
+
+def handing_files(*names: str) -> AIMessage:
+    """A computer task, with the attached files it is to open."""
+    return AIMessage(content="", tool_calls=[tool_call(
+        "m1", "start_task", agent="computer", title="Fill it", task="Fill column B.", files=list(names),
+    )])
+
+
 def delegate(task="Do it.", call_id="m1") -> AIMessage:
     return AIMessage(content="", tool_calls=[tool_call(call_id, "start_task", agent="computer", title="Task", task=task)])
 
@@ -564,10 +583,10 @@ def task_folder(settings, run: str, id: str) -> Path:
                 if read_events(folder)[0].get("kind") == "task" and read_events(folder)[0]["id"] == id)
 
 
-def run_file(settings, run: str, name: str) -> Path:
-    """A file written from the message that began `run` on, such as a screenshot an event names."""
-    return next((folder / name for folder in session_folders(settings, run) if (folder / name).exists()),
-                run_dir(settings, run) / name)
+def media_file(settings, run: str, name: str) -> Path:
+    """A file an event of `run` names, such as a screenshot, in its conversation's media."""
+    thread = read_events(run_dir(settings, run))[0]["thread"]
+    return settings.data_dir / "users" / LOCAL_USER / "threads" / thread / name
 
 
 def first_run(settings) -> str:
@@ -591,6 +610,12 @@ async def new_log(data_dir: Path) -> Trajectory:
     """A log of a new run in a file store."""
     store = file_runs(data_dir).of(LOCAL_USER)
     return Trajectory(store, await store.create())
+
+
+def notes_so_far(settings) -> list[str]:
+    if not runs_dir(settings.data_dir).exists():
+        return []
+    return [event["text"] for event in events_of(settings, first_run(settings)) if event["type"] == "note"]
 
 
 def logged(result, kind: str, agent: str | None = None) -> list[dict]:
@@ -722,8 +747,7 @@ class FakeCodeRunner:
         self.tasks: list[str] = []  # whose each command was
         self.files: dict[str, str] = {}
         self.asked: list[str] = []  # the paths `has` was asked about
-        self.puts: list[tuple[str, str | None]] = []  # each file put and its source run
-        self.sources: dict[str, str] = {}
+        self.puts: list[str] = []  # each file put
         self.answer = lambda script: RunOutput(0, "ok", 0)
         self.closed = False
 
@@ -752,18 +776,14 @@ class FakeCodeRunner:
         data = self.files[path]
         return data.encode() if isinstance(data, str) else data
 
-    async def has(self, thread, path, source=None):
+    async def has(self, thread, path):
         self.asked.append(path)
-        return path in self.files and (source is None or self.sources.get(path, "") >= source)
+        return path in self.files
 
-    async def put(self, thread, path, data, source=None):
-        self.puts.append((path, source))
-        if source is not None and path in self.files and self.sources.get(path, "") >= source:
-            return False
-        self.files[path] = data
-        if source is not None:
-            self.sources[path] = source
-        return True
+    async def put(self, thread, path, data):
+        """As the runner does: a file already there stays."""
+        self.puts.append(path)
+        self.files.setdefault(path, data)
 
     async def stop(self, task):
         pass

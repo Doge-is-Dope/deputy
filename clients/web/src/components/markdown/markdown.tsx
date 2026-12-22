@@ -8,7 +8,7 @@ type MarkdownProps = ComponentProps<
 let Content: typeof import("./markdown-content").Markdown | null = null
 let loading: Promise<void> | null = null
 
-// A failed chunk still leaves every message readable, including text arriving from the stream.
+// If the renderer's chunk fails to load, messages still show as plain text, including streamed text.
 function PlainMarkdown({ text, className }: MarkdownProps) {
   return (
     <div className={cn("markdown space-y-2.5 whitespace-pre-wrap", className)}>
@@ -44,8 +44,7 @@ export function useMarkdownReady() {
   return ready
 }
 
-/** RunView reveals these only after preloading; one drawn before the renderer came (hidden, as the conversation loads)
- * draws again when it comes, as nothing else may draw it again. */
+/** One rendered before the renderer loaded re-renders when it arrives, since nothing else may re-render it. */
 export function Markdown(props: MarkdownProps) {
   return useMarkdownReady() && Content && <Content {...props} />
 }

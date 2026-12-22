@@ -7,12 +7,11 @@ function subscribeHash(onChange: () => void) {
   return () => window.removeEventListener("hashchange", onChange)
 }
 
-/** The open run, as the URL says (lib/route.ts), and how to open another. */
+/** The open run from the URL (lib/route.ts), and a function to open another. */
 export function useOpenRun(): [string | null, (run: string | null) => void] {
   return [useSyncExternalStore(subscribeHash, runFromHash), openRun]
 }
 
-/** The project whose home is open, as the URL says; null elsewhere. */
 export function useOpenProject(): string | null {
   return useSyncExternalStore(subscribeHash, projectFromHash)
 }

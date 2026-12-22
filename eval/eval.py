@@ -1,9 +1,7 @@
 """Run desktop tasks on Windows or Linux, grade them by hand, and compare code versions and models.
 
-The harness copies runtime/src at a version into the container, serves it there on EVAL_PORT beside the web page's
-server, and drives it through the CLI's API client; winsetup.py builds a Windows task's starting state, linuxsetup.py a
-Linux task's. Results live in
-eval/results/<version>/<task>/<attempt>; grade.md holds the grades. See eval/README.md."""
+It serves runtime/src at a given version on EVAL_PORT, beside the web page's server, and drives it through the CLI's
+client. Results go to eval/results/<version>/<task>/<attempt>, with grades in grade.md. See eval/README.md."""
 
 import argparse
 import contextlib
@@ -28,8 +26,10 @@ from pathlib import Path
 
 from PIL import Image, ImageChops
 
+from computer_use.local_desktops import LocalDesktops
 from computer_use.config import FOLLOW
 from computer_use.storage import MAIN, TASK, TURN
+from computer_use.users import LOCAL_USER
 from computer_use.agent.history import action_lines, tasks
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "clients" / "cli" / "src"))  # the CLI's client: no packages needed
@@ -42,18 +42,21 @@ from linuxsetup import setup_script as linux_script
 from winsetup import setup_script
 
 EVAL = Path(__file__).resolve().parent
-RESULTS = EVAL / "results"  # by version, task and attempt
+RESULTS = EVAL / "results"
 WINSETUP = EVAL / "winsetup.py"  # sent to the container, which only sees runtime/data
 TASKS_FILE = EVAL / "tasks.jsonl"
 RUNTIME = EVAL.parent / "runtime"
-# The Linux desktop's container, where a Linux task's setup runs as its user.
-LINUX_CONTAINER = os.environ.get("CU_EVAL_CONTAINER") or "computer-use-linux-desktop-1"
+# The desktop launcher labels each Linux computer's container with its compose project and the runtime's key for its
+# user and id. The project is compose.yaml's name unless COMPOSE_PROJECT_NAME says otherwise, as for docker compose.
+LABEL = "computer-use"
+PROJECT = os.environ.get("COMPOSE_PROJECT_NAME") or "computer-use"
+DOCKER_SECONDS = 30
 SYSTEMS = ("windows", "linux")
-# The eval's own server, running the version it tests beside the one the web page uses; compose.yaml publishes it.
+# The eval's own server runs the version under test beside the web page's server. compose.yaml publishes its port.
 EVAL_PORT = 8001
 SERVER_PID = "/tmp/ev-server.pid"  # in the container
 SERVER_LOG = "/tmp/ev-server.log"
-SERVER_SECONDS = 60  # for it to answer once started
+SERVER_SECONDS = 60  # how long it may take to answer once started
 
 RUN_TIMEOUT = 1800
 SETUP_TIMEOUT = 300
@@ -69,17 +72,16 @@ CLUTTERED = "the desktop stayed cluttered"
 @dataclass
 class Task:
     id: str  # names its results folder
-    source: str  # where the task comes from
+    source: str
     start: str  # the starting state, for the grader
     goal: str
     expect: str  # what the grader should find, shown on the sheet
-    setup: list[dict] = field(default_factory=list)  # steps that build the starting state: winsetup or linuxsetup
-    feasible: bool = True  # infeasible tasks are scored apart: always giving up would win them
-    os: str = "windows"  # the system it runs on: SYSTEMS
+    setup: list[dict] = field(default_factory=list)  # steps that build the starting state (winsetup or linuxsetup)
+    feasible: bool = True  # scored separately, since always giving up would win infeasible tasks
+    os: str = "windows"  # one of SYSTEMS
 
 
 def script(system: str, steps: list[dict], marker: str) -> str:
-    """The setup steps as the script that runs them on `system`: PowerShell on Windows, bash on Linux."""
     return linux_script(steps) if system == "linux" else setup_script(steps, marker)
 
 
@@ -102,7 +104,6 @@ IDS = list(TASKS)
 
 
 def task_ids(names: list[str]) -> list[str]:
-    """Tasks named by id, in the order given; every task when none are named."""
     unknown = [name for name in names if name not in TASKS]
     if unknown:
         raise SystemExit(f"unknown tasks: {', '.join(unknown)} (see `eval/ev tasks`)")
@@ -110,8 +111,7 @@ def task_ids(names: list[str]) -> list[str]:
 
 
 def file_name(key: str, name: str, attempt: int) -> str:
-    """What {name} becomes in a trial's goal and setup: its own, never an earlier run's. The task is a
-    digest, not its id, which would tell the agent what the task tests (missing-file, notepad-distractor)."""
+    """What {name} becomes in a trial, unique per trial. The task is a digest, since its id may hint what it tests."""
     return f"ev-{key}-{hashlib.sha256(name.encode()).hexdigest()[:4]}-{attempt}"
 
 
@@ -120,14 +120,14 @@ def task_for(name: str, file_name: str) -> Task:
     return Task(**json.loads(json.dumps(TASKS[name], ensure_ascii=False).replace("{name}", file_name)))
 
 
-# The runtime the eval drives: the web page's server, until `version_server` serves the version under test.
+# The runtime the eval drives. It is the web page's server until `version_server` serves the version under test.
 api = Client()
 
 
 def compose(
     *args: str, timeout: float, stdin: str | None = None, env: dict[str, str] | None = None, detach: bool = False
 ) -> subprocess.CompletedProcess:
-    """A command in the container, with `env` on top of the container's settings; `detach` leaves it running."""
+    """Run a command in the container, with `env` added to its settings. `detach` leaves it running."""
     flags = [flag for key, value in (env or {}).items() for flag in ("-e", f"{key}={value}")]
     return subprocess.run(
         ["docker", "compose", "exec", "-T", *(["-d"] if detach else []), *flags, "runtime", *args],
@@ -140,13 +140,12 @@ def git(*args: str) -> str:
 
 
 def copy_source(ref: str, into: Path) -> Path:
-    """runtime/src at a git ref, or as the working tree has it ("worktree"), copied to `into`/src: the one copy of what
-    a version runs, which names it, goes into the container and is kept with its results."""
+    """Copy runtime/src at `ref` (or the "worktree") to `into`/src: the one copy that is hashed, installed and kept."""
     source = into / "src"
-    if ref == "worktree":  # the files git sees there, so no cache or .DS_Store tells two versions apart
+    if ref == "worktree":  # only files git sees, so caches and .DS_Store never make two versions differ
         listed = git("ls-files", "--cached", "--others", "--exclude-standard", "--", "runtime/src").splitlines()
         for name in listed:
-            if (EVAL.parent / name).is_file():  # not one deleted since the commit
+            if (EVAL.parent / name).is_file():  # skip files deleted since the commit
                 (source / name.removeprefix("runtime/src/")).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(EVAL.parent / name, source / name.removeprefix("runtime/src/"))
     else:
@@ -158,8 +157,6 @@ def copy_source(ref: str, into: Path) -> Path:
 
 
 def tree_hash(root: Path, skip: str = "") -> str:
-    """A digest of the files under `root`, but those in its folder `skip`, by their paths and contents: the same files
-    always give the same one."""
     digest = hashlib.sha256()
     for path in sorted(root.rglob("*"), key=lambda path: path.relative_to(root).as_posix()):
         name = path.relative_to(root).as_posix()
@@ -169,9 +166,7 @@ def tree_hash(root: Path, skip: str = "") -> str:
 
 
 def version_of(ref: str, source: Path) -> dict:
-    """The commit a git ref names, or "worktree" for the working tree as it is, whose runtime/src `copy_source` copied
-    to `source`: its sha, subject and date; the files under runtime/src changed since, which only the working tree can
-    have; and digests of the source, of its prompts and of the rest of its code, which tell versions apart."""
+    """A version's commit (HEAD for "worktree"), uncommitted runtime/src changes, and digests of its source."""
     commit = git("rev-parse", "--verify", f"{'HEAD' if ref == 'worktree' else ref}^{{commit}}")
     subject, date = git("show", "-s", "--format=%s%x00%cI", commit).split("\0")
     changed = [
@@ -186,8 +181,6 @@ def version_of(ref: str, source: Path) -> dict:
 
 
 def install(version: dict, source: Path) -> str:
-    """A version's source (`copy_source`), copied into the container for `version_server` to serve: its path there,
-    /tmp/ev-<version_key>/src, replaced if an earlier eval left one."""
     target = f"/tmp/ev-{version_key(version)}"
     compose("rm", "-rf", target, timeout=60)
     compose("mkdir", "-p", target, timeout=60)
@@ -197,9 +190,7 @@ def install(version: dict, source: Path) -> str:
 
 
 def keep(folder: Path, version: dict, source: Path) -> None:
-    """A version's record in its results folder: version.json, keeping the note an earlier eval gave unless this one
-    gives another, and the source it runs (src/), which the report shows the prompts' changes from and which keeps
-    the wording of a prompt that did well, even one never committed."""
+    """Save version.json, keeping an earlier note unless given one, and src/, the source it ran (for prompt diffs)."""
     saved = folder / "version.json"
     if saved.exists() and not version["note"]:
         version = version | {"note": json.loads(saved.read_text(encoding="utf-8")).get("note", "")}
@@ -209,8 +200,7 @@ def keep(folder: Path, version: dict, source: Path) -> None:
 
 
 def stop_server() -> None:
-    """Stop the eval's server, if one is running (this eval's, or one an earlier eval left behind), and wait until it
-    has: it shuts down for a few seconds, and meanwhile it would keep the port and answer for a new one."""
+    """Stop the eval's server, even an earlier eval's, and wait for it to exit, since until then it holds the port."""
     compose("sh", "-c", f"pid=$(cat {SERVER_PID} 2>/dev/null) || exit 0; kill $pid 2>/dev/null; "
             f"for i in $(seq 50); do kill -0 $pid 2>/dev/null || break; sleep 0.2; done; "
             f"kill -9 $pid 2>/dev/null; rm -f {SERVER_PID}; true", timeout=60)
@@ -218,16 +208,14 @@ def stop_server() -> None:
 
 @contextlib.contextmanager
 def version_server(code: str):
-    """The runtime at a version, served on EVAL_PORT with the copy of runtime/src `install` put at `code`: the version
-    the tasks run with, apart from the server the web page uses. Both share the container's data and each desktop's
-    run lock, so only one run uses a desktop at a time. `api` drives it until the block ends, which stops it."""
+    """Serve the runtime at `code` on EVAL_PORT and point `api` at it for the block. It shares the run locks."""
     global api
     served, before = Client(f"http://127.0.0.1:{EVAL_PORT}"), api
-    with contextlib.suppress(ApiError):  # nothing answers there: nothing to stop
+    with contextlib.suppress(ApiError):  # nothing answers, so nothing is running there
         if (status := served.status())["running"] or any(each["active"] for each in status["desktops"]):
             raise SystemExit(f"the server on port {EVAL_PORT} has a run going, perhaps another eval's; let it end first")
     stop_server()
-    # One no pidfile names would answer for this version, which then could not take the port.
+    # A server without a pidfile would answer in place of this version, which then could not take the port.
     try:
         served.status()
     except ApiError:
@@ -237,7 +225,7 @@ def version_server(code: str):
     serve = f"echo $$ > {SERVER_PID}; exec python -m computer_use.serve --host 0.0.0.0 --port {EVAL_PORT} " \
             f">{SERVER_LOG} 2>&1"
     compose("sh", "-c", serve, timeout=60, env={"PYTHONPATH": code}, detach=True)
-    try:  # from here on, however this ends, the server stops
+    try:  # from here on, the server stops however this ends
         deadline = time.monotonic() + SERVER_SECONDS
         while True:
             try:
@@ -257,7 +245,7 @@ def version_server(code: str):
 
 
 def desktop() -> dict:
-    """The computer the eval runs on, as the runtime's status shows it: CU_EVAL_DESKTOP, else the only one connected."""
+    """The eval's desktop as the runtime's status lists it: CU_EVAL_DESKTOP if set, else the only connected one."""
     try:
         return desktop_of(api.status(), os.environ.get("CU_EVAL_DESKTOP") or None)
     except ValueError as error:
@@ -265,13 +253,13 @@ def desktop() -> dict:
 
 
 def clean_screen() -> Path:
-    """The clean desktop to compare against: one for each system, as their desktops look nothing alike."""
+    """The clean-desktop screenshot to compare against. Each system has its own, since their desktops differ."""
     system = desktop()["os"]
     return EVAL / ("clean-desktop.png" if system == "windows" else f"clean-desktop-{system}.png")
 
 
 def approve_steps(stop: threading.Event) -> None:
-    """Approve each step the run asks approval for, as the user would from the command line, logging it."""
+    """Approve every step the run asks approval for, as a user would from the command line, and print each one."""
     seen = set()
     while not stop.wait(1.0):
         try:
@@ -281,22 +269,20 @@ def approve_steps(stop: threading.Event) -> None:
                 continue
             seen.add(approval["id"])
             api.answer(on["id"], approval["id"], "approve")
-        except (ApiError, SystemExit):  # answered meanwhile, or the server is between runs: look again
+        except (ApiError, SystemExit):  # answered meanwhile, or the server is between runs, so look again
             continue
         print(f"   approved: {approval.get('consequence')}", flush=True)
 
 
 def run_agent(goal: str, agents: dict | None = None) -> tuple[str | None, str, bool]:
-    """Send the desktop a goal and follow its session to the end, every log of it: its first turn's id, the end of
-    what it showed, as the command line shows it, and whether it was stopped. The steps it asks approval for are
-    approved. `agents` chooses the agents' models (`choices`). A session past RUN_TIMEOUT is stopped, and so is one
-    whose agent asks the user, since no one is here to answer."""
+    """Send a goal and follow its session, approving steps. Return the first turn's id, the tail of its CLI output,
+    and whether it hit RUN_TIMEOUT. A session that asks the user is stopped, since no one can answer."""
     stop = threading.Event()
     threading.Thread(target=approve_steps, args=(stop,), daemon=True).start()
     lines: list[str] = []
     try:
         try:
-            # Under the eval project, so the web page lists these conversations apart from the user's own.
+            # The eval project keeps these conversations apart from the user's own on the web page.
             run = api.start(goal, project="eval", computers=[desktop()["id"]],
                             agents=agents)["id"]
         except ApiError as error:
@@ -312,7 +298,7 @@ def run_agent(goal: str, agents: dict | None = None) -> tuple[str | None, str, b
             if event["type"] == "end" and kinds.get(log) == TURN:
                 reply = event.get("summary", "")
             if event["type"] == "action" and event.get("tool") == "ask_user":
-                end_session(feed, run)  # nobody is here to answer it, so the run ends on its question
+                end_session(feed, run)
         if expired.is_set():
             lines.append(f"Stopped after {RUN_TIMEOUT} s.")
         if reply is not None:
@@ -323,8 +309,7 @@ def run_agent(goal: str, agents: dict | None = None) -> tuple[str | None, str, b
 
 
 def stop_at_timeout(feed: Follow, run: str, done: threading.Event, expired: threading.Event) -> None:
-    """Stop the session once RUN_TIMEOUT has passed, unless it is `done`. On a clock: a session waiting for an answer
-    logs nothing, so a check between its events would never come."""
+    """Stop the session after RUN_TIMEOUT unless `done`. It runs on a timer: a waiting session logs nothing."""
     if not done.wait(RUN_TIMEOUT):
         expired.set()
         end_session(feed, run)
@@ -336,8 +321,7 @@ def end_session(feed: Follow, run: str) -> None:
 
 
 def disconnected() -> str:
-    """Why the desktop is not connected, once it has had RECONNECT_SECONDS to come back; empty when it is. Without it
-    the runtime's screen is a blank display, which would pass for a cluttered desktop."""
+    """Why the desktop is still down after RECONNECT_SECONDS, or empty. Its blank screen would pass for clutter."""
     deadline = time.monotonic() + RECONNECT_SECONDS
     computer = desktop()["computer"]
     if not computer["connected"]:
@@ -351,9 +335,8 @@ def disconnected() -> str:
 
 
 def desktop_busy() -> str:
-    """Why no eval run may start now: the desktop is not connected, the user has control, or another run holds the
-    desktop; empty when it is free. Checked before each task: its setup and cleanup hold the lock while they type
-    (run_setup), but do not wait for a reconnect or ask who has control."""
+    """Why a run can't start now (disconnected, user control, or another run), or empty if the desktop is free. Setup
+    and cleanup take the run lock (run_setup) but check neither of the others, so this runs before each task."""
     try:
         if detail := disconnected():
             return f"the desktop is not connected ({detail})"
@@ -367,8 +350,7 @@ def desktop_busy() -> str:
 
 
 def models(agents: dict | None) -> dict[str, dict[str, str]]:
-    """The model and effort each agent runs with, as `run --main/--computer` choose them over the runtime's defaults;
-    a model the runtime does not offer, or an effort its model does not take, stops the eval before it starts."""
+    """Each agent's model and effort, from --main/--computer or the runtime's defaults. Invalid ones stop the eval."""
     status = api.status()
     offered = {model["id"]: model["efforts"] for model in status["models"]}
     chosen: dict[str, dict[str, str]] = {}
@@ -391,11 +373,10 @@ def model_names(agents: dict) -> str:
     return ", ".join(f"{agent} {choice['model']} {choice['effort']}" for agent, choice in agents.items())
 
 
-SCREENS: list[Path] = []  # the folder this eval keeps the screens it takes in, once it takes one
+SCREENS: list[Path] = []  # this eval's screenshot folder, made on the first screenshot
 
 
 def observe() -> Path:
-    """The desktop's screen now, saved for this eval."""
     if not SCREENS:
         SCREENS.append(Path(tempfile.mkdtemp(prefix="cu-eval-screens-")))
     path = SCREENS[0] / f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}.png"
@@ -404,9 +385,8 @@ def observe() -> Path:
 
 
 def looks_clean(screen: Path) -> bool:
-    """Whether the screen matches the clean desktop, above the taskbar (whose clock changes): in color, so a new
-    wallpaper counts, and to under 1000 pixels, so one more desktop icon (~1750) counts but a cursor or a full
-    recycle bin (683) does not."""
+    """Whether the screen matches the clean one in color, above the taskbar (whose clock changes). Under 1000 differing
+    pixels match: a cursor or full recycle bin (683) passes, one more desktop icon (~1750) does not."""
     clean = clean_screen()
     if not clean.exists():
         return False
@@ -419,13 +399,8 @@ def looks_clean(screen: Path) -> bool:
 
 
 def reset(after_run: bool) -> Path | None:
-    """The clean desktop's screen, or None if the desktop is not clean.
-
-    The cleanup run is told not to save, so it only runs after an eval run that started from the clean desktop
-    (`after_run`): what is open then is the run's or its setup's, and the steps it asks approval for are approved. A
-    desktop found cluttered before that may hold the user's unsaved work, and is left to them. Clean means like the
-    system's clean screen (`clean_screen`); after the wallpaper changes, a person checks the screen and makes it the new
-    one with `eval/ev reset --accept`."""
+    """Clean the desktop and return its screen, or None if it stays cluttered. Cleanup discards unsaved work, so it
+    runs only `after_run`. After a wallpaper change, `eval/ev reset --accept` makes the current screen the clean one."""
     screen = observe()
     if looks_clean(screen):
         return screen
@@ -433,7 +408,7 @@ def reset(after_run: bool) -> Path | None:
         print("   reset: the desktop is not clean, and no eval run opened what is on it; close it yourself, or if only "
               "the wallpaper changed, run `eval/ev reset --accept`", flush=True)
         return None
-    run_setup([{"type": "close-windows"}])  # a script first, fast and free; an agent for what it leaves
+    run_setup([{"type": "close-windows"}])  # a script first, since it is fast and free; an agent closes what it leaves
     screen = observe()
     if looks_clean(screen):
         return screen
@@ -446,13 +421,36 @@ def reset(after_run: bool) -> Path | None:
     return None
 
 
+def linux_container(on: dict) -> str:
+    """The container of the Linux computer `on`, one created on this runtime's host. The eval's client is the local
+    user, as with no sign-in or the shared token."""
+    key = LocalDesktops.key(LOCAL_USER, on["id"])
+    try:
+        proc = subprocess.run(["docker", "ps", "--quiet", "--filter", f"label={LABEL}.project={PROJECT}",
+                               "--filter", f"label={LABEL}.desktop={key}"],
+                              capture_output=True, text=True, timeout=DOCKER_SECONDS)
+    except subprocess.TimeoutExpired:
+        raise SystemExit(f"Stopped: docker did not list the containers within {DOCKER_SECONDS} s.") from None
+    if proc.returncode != 0:
+        raise SystemExit(f"Stopped: docker could not list the containers: "
+                         f"{proc.stderr.strip() or f'exit code {proc.returncode}'}")
+    found = proc.stdout.split()
+    if not found:
+        raise SystemExit(f"Stopped: {on['name']} has no running container in {PROJECT}; the Linux tasks run on a "
+                         "computer created here (`computer-use create-desktop --connect`).")
+    if len(found) > 1:
+        raise SystemExit(f"Stopped: {len(found)} containers carry {on['name']}'s label ({', '.join(found)}); "
+                         "remove all but one.")
+    return found[0]
+
+
 def run_setup(steps: list[dict]) -> dict:
-    """Run the steps' script on the desktop: on Linux as its user in its container (linuxsetup.py); on Windows through
-    the Run dialog (winsetup.py), which holds the desktop's run lock while it types. Another run or tool holding it
-    stops the eval, as desktop_busy does: typing now would land in what it drives."""
-    if desktop()["os"] == "linux":
+    """Run setup steps as the desktop user in its container on Linux (linuxsetup.py), or through the Run dialog under
+    the desktop's run lock on Windows (winsetup.py). If the lock is held, the eval stops rather than type into a run."""
+    if (on := desktop())["os"] == "linux":
+        container = linux_container(on)
         try:
-            proc = subprocess.run(["docker", "exec", "-i", "-u", "desktop", LINUX_CONTAINER, "bash", "-s"],
+            proc = subprocess.run(["docker", "exec", "-i", "-u", "desktop", container, "bash", "-s"],
                                   input=linux_script(steps), capture_output=True, text=True, timeout=SETUP_TIMEOUT)
         except subprocess.TimeoutExpired:
             return {"ok": False, "detail": f"the setup took over {SETUP_TIMEOUT} s"}
@@ -471,27 +469,25 @@ def run_setup(steps: list[dict]) -> dict:
 
 
 def prepare(task: Task, after_run: bool) -> tuple[Path | None, str]:
-    """A clean desktop with the task's starting state built on it: the screen the agent starts from, or None.
-    A failed setup is retried once: other Windows benchmarks lost 10-30% of tasks to setups that failed."""
+    """Reset the desktop and build the task's starting state. Return the start screen (or None) and the setup's detail.
+    A failed setup is retried once: other Windows benchmarks lost 10-30% of tasks to failed setups."""
     screen = reset(after_run)
     if screen is None:
         return None, CLUTTERED
     if not task.setup:
         return screen, "ok"
     result = run_setup(task.setup)
-    if not result["ok"] and reset(True) is not None:  # what the setup opened on the clean desktop
+    if not result["ok"] and reset(True) is not None:  # close what the failed setup opened
         result = run_setup(task.setup)
     return (observe() if result["ok"] else None), result["detail"]
 
 
-# Notes every run has: the goal it starts with.
+# Notes every run has (its starting goal), left out of the counts.
 ROUTINE_NOTES = {"goal"}
 
 
 def summarize(events: list[dict]) -> dict:
-    """What the run's logs say: how it ended (its last turn's end), the desktop tasks the main agent handed over, what
-    else the runtime noted (notes such as gone or stuck, and why actions were held back, such as taskLimit), and what
-    it cost, every log's and its title's; None when any of those is unknown."""
+    """How a run's last turn ended, its desktop tasks, notes and held-back actions, and total cost (None if unknown)."""
     kinds = {e.get("log"): e["kind"] for e in events if e["type"] == "start"}
     agents = {e.get("log"): e.get("agent") for e in events if e["type"] == "start" and e["kind"] == TASK}
     ends = [e for e in events if e["type"] == "end"]
@@ -500,7 +496,7 @@ def summarize(events: list[dict]) -> dict:
     desktop = [task for task in tasks(events) if task["agent"] == "computer"]
     codes = Counter(e["code"] for e in events if e["type"] == "note" and e.get("code") not in ROUTINE_NOTES | {None})
     codes.update(e["reason"] for e in events if e["type"] == "action" and e.get("reason"))
-    shots = [e["screenshot"] for e in events if e.get("screenshot") and "zoom" not in e["screenshot"]]  # full screens
+    shots = [e["screenshot"] for e in events if e.get("screenshot") and e.get("tool") != "zoom"]  # full screens
     costs = [*([e.get("cost") for e in ends] or [None]),
              *(e.get("cost") for e in events if e["type"] == "title" and e.get("model"))]
 
@@ -508,8 +504,8 @@ def summarize(events: list[dict]) -> dict:
         return sum(e["type"] == kind and (e.get("agent") == MAIN) == main for e in events)
 
     return {
-        "stop_reason": end.get("stop_reason", "crashed"),  # the run's: replied, cancelled or error
-        # How the last desktop task ended, as its agent says or else its log; None when the desktop was not used.
+        "stop_reason": end.get("stop_reason", "crashed"),  # the run's own: replied, cancelled or error
+        # How the last desktop task ended, by its agent's account or else its log. None if the desktop went unused.
         "computer": last_desktop and (last_desktop.get("agent_stop_reason") or last_desktop["stop_reason"]),
         "summary": end.get("summary", ""),  # the main agent's reply
         "tasks": [{"brief": task["task"], "stop_reason": task.get("stop_reason")} for task in desktop],
@@ -524,8 +520,8 @@ def summarize(events: list[dict]) -> dict:
 
 
 def load_rows(version: Path) -> list[dict]:
-    """A version's runs, in task order and by attempt, each result.json with its folder (`dir`), its grade line and
-    verdict, and for a run that started, its actions (`steps`) and what its agents said (`words`)."""
+    """A version's runs sorted by task and attempt. Each is its result.json plus its folder (`dir`), grade line and
+    verdict, and, for a run that started, its actions (`steps`) and its agents' words (`words`)."""
     grades = read_grades(version)
     order = {name: index for index, name in enumerate(IDS)}
     rows = []
@@ -563,7 +559,6 @@ def cmd_serve(args) -> None:
 
 
 def run_tasks(trials: int, names: list[str], version: dict, source: Path, agents: dict | None) -> None:
-    """Run the tasks on the version `api` serves, each from its starting state, then build the grading sheet."""
     model = model_names(models(agents))
     print(f"Agents: {model}", flush=True)
     key = version_key(version)
@@ -576,21 +571,20 @@ def run_tasks(trials: int, names: list[str], version: dict, source: Path, agents
         raise SystemExit(f"{', '.join(other)} run on another system than {desktop()['name']} ({system}); name a "
                          "computer of theirs with CU_EVAL_DESKTOP")
     plan = [name for _ in range(trials) for name in names]
-    after_run = False  # no eval run has opened anything yet: a cluttered desktop is the user's to clear
+    after_run = False  # until an eval run opens something, clutter is the user's to clear
     for index, name in enumerate(plan, 1):
         if reason := desktop_busy():
             raise SystemExit(f"Stopped before run {index} of {len(plan)}: {reason}.")
         task_dir = folder / name
         attempt = 1 + max((int(path.name) for path in task_dir.glob("[0-9]*") if path.name.isdigit()), default=0)
-        # The files a task makes are named after the version, task and attempt, so they never meet an earlier run's.
-        # The values in the goals stay the same, and apps remember the last ones (Notepad's Replace panel kept a
-        # previous run's words): the setup resets what it can, and the grader checks the start screen for the rest.
+        # Unique file names keep earlier runs' files out, but goal values repeat and apps remember them (Notepad's
+        # Replace panel). The setup resets what it can; the grader checks the start screen for the rest.
         task = task_for(name, file_name(key, name, attempt))
         start_screen, setup = prepare(task, after_run)
         if start_screen is None and not after_run and setup == CLUTTERED:
             raise SystemExit("The desktop is not clean before the first run; nothing was run.")
         out = task_dir / str(attempt)
-        out.mkdir(parents=True)  # the version's folder with it, so an eval stopped before any task leaves none
+        out.mkdir(parents=True)  # creates the version's folder too, so an eval stopped before any task leaves none
         keep(folder, version, source)
         row = {
             "task": name, "attempt": attempt, "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -606,9 +600,9 @@ def run_tasks(trials: int, names: list[str], version: dict, source: Path, agents
             shutil.copyfile(start_screen, out / "start.png")
             row |= {"run": run_id, "start_screen": "start.png"}
             if run_id:
-                api.export_session(run_id, out / "run")  # every log of its session and their screenshots
+                api.export_session(run_id, out / "run")
                 row |= summarize(read_events(out / "run"))
-                if timed_out:  # the session the eval stopped, which may have ended no turn of its own
+                if timed_out:  # the eval stopped the session, so no turn may have ended on its own
                     row["stop_reason"] = "cancelled"
             if not run_id or row["stop_reason"] != "replied":
                 row["output"] = output
@@ -620,7 +614,7 @@ def run_tasks(trials: int, names: list[str], version: dict, source: Path, agents
     print(f"Grade the runs in {build_sheet(folder)}")
 
 
-# The grading sheet: one section per run. The grader fills in the line that starts with GRADE; rebuilding keeps it.
+# One section per run. The grader fills in the line that starts with GRADE, and rebuilding the sheet keeps it.
 GRADE = "Grade:"
 SHEET_HEADER = """\
 # Eval of {name}: {title}
@@ -645,19 +639,19 @@ def read_grades(folder: Path) -> dict[str, str]:
 
 
 def verdict(line: str | None) -> str | None:
-    """pass or fail, from the first word of a grader's line; None when it is neither."""
+    """pass or fail from the first word of a grader's line, or None if it is neither."""
     word = (line or "").split(" ", 1)[0].lower()
     return word if word in ("pass", "fail") else None
 
 
 def image(path: str | None, caption: str) -> str:
-    """A screen from the eval run's folder, where the sheet is too."""
+    """An HTML figure for a screenshot. `path` is relative to the version folder, which also holds the sheet."""
     return f'<figure><img src="{path}" width="560"><figcaption>{caption}</figcaption></figure>' if path else ""
 
 
 def section(folder: Path, row: dict) -> str:
     run = row.get("run") or "no-run"
-    where = row["dir"].relative_to(folder).as_posix()  # task/attempt, where the sheet's screens are
+    where = row["dir"].relative_to(folder).as_posix()  # task/attempt, which holds this run's screens
     lines = [
         f"## {where} · `{run}`", "",
         f"- Source: {row['source']}", f"- Start: {row['start']}", f"- Goal: {row['goal']}", f"- Expect: {row['expect']}",
@@ -690,7 +684,7 @@ def section(folder: Path, row: dict) -> str:
 
 
 def build_sheet(folder: Path, rows: list[dict] | None = None) -> Path:
-    """A version's grading sheet from its runs (`load_rows`), keeping the grades it has."""
+    """Rebuild a version's grading sheet from its runs (`load_rows`), keeping existing grades."""
     version = json.loads((folder / "version.json").read_text(encoding="utf-8"))
     header = SHEET_HEADER.format(name=folder.name, title=version_title(version))
     if version.get("changes"):
@@ -702,14 +696,13 @@ def build_sheet(folder: Path, rows: list[dict] | None = None) -> Path:
 
 
 def total(values, digits: int = 0) -> str:
-    """A sum of recorded values; ? when any is unknown."""
+    """The sum of recorded values, or ? if any is unknown."""
     values = list(values)
     return "?" if any(value is None for value in values) else f"{sum(values):.{digits}f}"
 
 
 def summary(folder: Path, rows: list[dict]) -> str:
-    """All trials of a version (`load_rows`), by the agents' models: each task's passes of its graded runs, model
-    calls, the median time of its passes and its cost. No transcripts are read here."""
+    """A text table per task, grouped by models: passes among graded runs, model calls, median passing time, cost."""
     version = json.loads((folder / "version.json").read_text(encoding="utf-8"))
     lines = [f"== {folder.name}: {version_title(version)}", "   All trials; pass/graded; ? = unknown."]
     groups: dict[str, list[dict]] = {}
@@ -741,8 +734,7 @@ def summary(folder: Path, rows: list[dict]) -> str:
 
 
 def cmd_report(args) -> None:
-    """Rebuild the grading sheet of the versions named (or the one run last), keeping its grades, and print their
-    numbers; then write every version's runs as one HTML page, where the reader picks two to compare."""
+    """Rebuild the named versions' sheets (or the last one run's) and print their numbers, then write the HTML page."""
     datasets = {path.parent: load_rows(path.parent) for path in RESULTS.glob("*/version.json")}
     folders = sorted(datasets, key=lambda folder: max((row["started"] for row in datasets[folder]), default=""), reverse=True)
     selected = [RESULTS / name for name in args.versions] if args.versions else folders[:1]
@@ -760,7 +752,6 @@ def cmd_report(args) -> None:
 
 
 def cmd_tasks(args) -> None:
-    """Every task in brief; with one named, all of it, with the script that sets it up."""
     for name in task_ids([args.task]) if args.task else IDS:
         task = task_for(name, file_name("sample", name, 1))
         if not args.task:
@@ -775,7 +766,7 @@ def cmd_tasks(args) -> None:
 def cmd_reset(args) -> None:
     if detail := disconnected():
         raise SystemExit(f"The desktop is not connected ({detail}), so there is no screen to check.")
-    if args.accept:  # a person looked at the screen: only the wallpaper changed
+    if args.accept:  # a person checked the screen and only the wallpaper changed
         shutil.copyfile(observe(), clean := clean_screen())
         print(f"{clean} is the clean desktop now")
         return
@@ -803,10 +794,10 @@ def main() -> None:
     tasks_.add_argument("task", nargs="?", help="a task id")
     reset_ = sub.add_parser("reset", help="say whether the desktop is clean")
     what = reset_.add_mutually_exclusive_group()
-    what.add_argument("--close", action="store_true", help="close what is open WITHOUT SAVING, by an agent run")
+    what.add_argument("--close", action="store_true", help="close what is open WITHOUT SAVING: a script, then an agent run for what it leaves")
     what.add_argument("--accept", action="store_true", help="make the current screen the clean desktop")
     args = parser.parse_args()
-    # Stopped from outside, it still stops the server it started (version_server), which would hold the port.
+    # Exit through sys.exit on SIGTERM, so version_server still stops its server, which would otherwise hold the port.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     {"run": cmd_run, "serve": cmd_serve, "report": cmd_report, "tasks": cmd_tasks, "reset": cmd_reset}[args.command](args)
 

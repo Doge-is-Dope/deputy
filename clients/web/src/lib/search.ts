@@ -1,4 +1,4 @@
-// Marking a search's matches; the finding is the runtime's (GET /api/search), by name and by what was said.
+// Highlights matches; the runtime does the searching (GET /api/search).
 
 import type { Conversation, SearchHit } from "@/lib/api"
 import { nameOf } from "@/lib/conversations"
@@ -6,7 +6,7 @@ import { nameOf } from "@/lib/conversations"
 const pattern = (query: string) =>
   new RegExp(`(${query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})`, "iu")
 
-/** The text in pieces, each match of the query marked, ignoring case. */
+/** Marks each match of the query, ignoring case. */
 export function marked(text: string, query: string) {
   const words = query.trim()
   if (!words) return [{ text, match: false }]
@@ -16,9 +16,8 @@ export function marked(text: string, query: string) {
     .filter((piece) => piece.text)
 }
 
-/** What a search is sure to find, shown until the runtime's answer is in: the loaded conversations named so, and an
- * earlier answer's hits that still match, by name or in their snippet. Latest first, as the answer is, so its rows
- * stay where they are and the answer only adds to them. */
+/** Shown until the answer arrives: loaded names that match, and earlier hits that still match. Latest first, like
+ * the answer, so it only adds rows. */
 export function sureHits(
   query: string,
   conversations: Conversation[],

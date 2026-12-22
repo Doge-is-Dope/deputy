@@ -124,7 +124,7 @@ def test_the_server_takes_the_connections_own_address_not_a_forwarded_one(settin
             pass
 
     monkeypatch.setattr(serve, "get_settings", lambda: settings)
-    monkeypatch.setattr(serve, "create_app", lambda *args: None)
+    monkeypatch.setattr(serve, "create_app", lambda *args, **kwargs: None)
     monkeypatch.setattr(serve.uvicorn, "Server", Server)
     assert serve.main(["--port", "0"]) == 0
     assert configs[0].proxy_headers is False

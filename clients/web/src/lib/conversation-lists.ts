@@ -8,13 +8,13 @@ import {
 } from "@/lib/api"
 import { conversationOf } from "@/lib/conversations"
 
-/** A list the sidebar draws from, a page at a time: a project's (its id), or the recents (null: in no project). */
+/** A project's id, or null for the recents. */
 export type ListKind = string | null
 
-/** How many the recents load at a time, enough to fill the sidebar; a project's list loads PROJECT_PAGE. */
+/** Enough to fill the sidebar. */
 const RECENTS_PAGE = 20
 
-/** How many of the latest conversations, in any project, each refresh reads: those a shut project's marks need. */
+/** Latest conversations each refresh reads, for collapsed projects' marks. */
 const LATEST_PAGE = 20
 
 const sizeOf = (kind: ListKind) => (kind === null ? RECENTS_PAGE : PROJECT_PAGE)
@@ -25,7 +25,8 @@ type State = {
   projects: Project[] | null
   pages: ReadonlyMap<ListKind, Page<Conversation>> | null
   latest: Conversation[]
-  beyond: Conversation[] // running in a shut project, yet in none of the lists: read by themselves, for its marks
+  starred: Conversation[] // in any project; never paged
+  beyond: Conversation[] // running in a collapsed project but in no list, for its marks
   loading: ReadonlySet<ListKind>
   errors: ReadonlySet<ListKind>
   arrived: ReadonlySet<string>
@@ -38,6 +39,7 @@ export class ConversationLists {
     projects: null,
     pages: null,
     latest: [],
+    starred: [],
     beyond: [],
     loading: new Set(),
     errors: new Set(),
@@ -45,12 +47,11 @@ export class ConversationLists {
     failed: false,
   }
   private listeners = new Set<() => void>()
-  // A refresh replaces every page, so it runs alone: after the loads under way, and loads wait for it. Loads of
-  // different lists run together.
+  // A refresh replaces every page, so it runs alone; loads of different lists run together.
   private refreshing = Promise.resolve()
   private loads = new Set<Promise<void>>()
   private waiting: Promise<void> | null = null
-  private running: readonly string[] = [] // the conversations with a run under way
+  private running: readonly string[] = []
 
   private source: Source
   constructor(source: Source) {
@@ -80,8 +81,28 @@ export class ConversationLists {
     void settled.then(() => this.loads.delete(settled))
     return next
   }
+  // The recents leave out starred ones so their pages stay full; a project still lists its starred ones.
   private page(kind: ListKind, before: string | null, limit: number) {
-    return this.source.conversations({ project: kind, before, limit })
+    return this.source.conversations({
+      project: kind,
+      ...(kind === null && { starred: false }),
+      before,
+      limit,
+    })
+  }
+  private async readStarred() {
+    const items: Conversation[] = []
+    let before: string | null = null
+    do {
+      const page = await this.source.conversations({
+        starred: true,
+        before,
+        limit: MAX_PAGE,
+      })
+      items.push(...page.items)
+      before = page.next
+    } while (before !== null)
+    return items
   }
   private async first(kind: ListKind, count: number) {
     const size = (have: number) =>
@@ -99,11 +120,11 @@ export class ConversationLists {
       const runs = await this.source.runsOf(thread)
       return conversationOf(runs.filter((run) => run.kind === "turn"))
     } catch {
-      return null // read again with the next refresh, while it runs
+      return null // read again next refresh while running
     }
   }
 
-  /** Those no list holds and a shut project's marks need: read while they run and once as they end, then kept. */
+  /** Read while running and once as they end, then kept. */
   private async readBeyond(held: ReadonlySet<string>) {
     const kept = this.state.beyond.filter((each) => !held.has(each.id))
     const unended = (each: Conversation) => each.latest.ended === null
@@ -120,8 +141,7 @@ export class ConversationLists {
     ]
   }
 
-  /** Refresh recents and previously requested projects; unopened projects need only their names. `running` names the
-   * conversations with a run under way; left out, those of the last refresh that named them. */
+  /** Unopened projects need only their names. `running` defaults to the last refresh's. */
   refresh = (running?: readonly string[]) => {
     if (running) this.running = running
     if (this.waiting) return this.waiting
@@ -130,11 +150,12 @@ export class ConversationLists {
       try {
         const shown = (kind: ListKind) =>
           this.state.pages?.get(kind)?.items.length ?? 0
-        // The recents need no project names; a project's list waits for them, so a deleted one is not asked for.
-        const [projects, recents, latest] = await Promise.all([
+        // A project's list waits for the names, so a deleted project is not read.
+        const [projects, recents, latest, starred] = await Promise.all([
           this.source.projects(),
           this.first(null, shown(null)),
           this.source.conversations({ limit: LATEST_PAGE }),
+          this.readStarred(),
         ])
         const existing = new Set(projects.map((project) => project.id))
         const kinds = [...(this.state.pages?.keys() ?? [])].filter(
@@ -151,8 +172,8 @@ export class ConversationLists {
         ])
         const beyond = await this.readBeyond(
           new Set(
-            [latest, ...refreshed.values()].flatMap((page) =>
-              page.items.map((each) => each.id)
+            [latest, ...refreshed.values(), { items: starred }].flatMap(
+              (page) => page.items.map((each) => each.id)
             )
           )
         )
@@ -160,8 +181,9 @@ export class ConversationLists {
           projects,
           pages: refreshed,
           latest: latest.items,
+          starred,
           beyond,
-          // A failed next page still needs retrying unless the list reached its end or its project was deleted.
+          // A failed next page needs retrying unless the list reached its end or its project was deleted.
           errors: new Set(
             [...this.state.errors].filter(
               (kind) =>
@@ -179,7 +201,7 @@ export class ConversationLists {
     return next
   }
 
-  /** First page on expansion, or the next page on Show more. Concurrent requests for a list share one load. */
+  /** First page on expansion, next on Show more. Concurrent requests share one load. */
   load = (kind: ListKind) => {
     if (this.state.loading.has(kind)) return
     this.update({ loading: new Set(this.state.loading).add(kind) })

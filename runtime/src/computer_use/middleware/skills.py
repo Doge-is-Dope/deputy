@@ -1,6 +1,5 @@
-"""Skills: know-how an agent reads only when its work calls for it. An agent has them by carrying this middleware. Each
-is a folder holding a SKILL.md, whose frontmatter names and describes it, and any files its instructions point to, in
-the agent's own folder, computer_use/skills/<agent>. The agent's system prompt lists them; read_skill reads one."""
+"""Skills: know-how an agent reads only when needed. Each is a folder in computer_use/skills/<agent> with a SKILL.md
+(frontmatter: name, description) and any files it points to. The system prompt lists them; read_skill reads one."""
 
 import re
 from dataclasses import dataclass
@@ -17,7 +16,6 @@ from computer_use.middleware.common import with_section
 from computer_use.prompts.skills import section
 
 SKILLS = Path(__file__).parent.parent / "skills"
-# YAML between "---" lines at the top of a SKILL.md.
 FRONTMATTER = re.compile(r"^---\s*\n(.*?)\n---\s*\n", re.DOTALL)
 
 
@@ -26,11 +24,10 @@ class Skill:
     name: str
     description: str  # when to use it
     folder: Path
-    os: str | None = None  # the only system it is for, if one: its frontmatter's "os"
+    os: str | None = None  # the only OS it applies to, if any
 
 
 def parse(path: Path) -> tuple[dict, str]:
-    """A SKILL.md's frontmatter, and its instructions after it."""
     text = path.read_text(encoding="utf-8")
     match = FRONTMATTER.match(text)
     meta = yaml.safe_load(match.group(1)) if match else None
@@ -41,7 +38,7 @@ def parse(path: Path) -> tuple[dict, str]:
 
 @cache
 def catalog(folder: Path) -> tuple[Skill, ...]:
-    """The skills in `folder`, by name, read once: they are files of the runtime."""
+    """Read once, since skills ship with the runtime."""
     skills = []
     for path in sorted(folder.glob("*/SKILL.md")):
         meta, _ = parse(path)
@@ -53,7 +50,6 @@ def catalog(folder: Path) -> tuple[Skill, ...]:
 
 
 def read_skill_tool(skills: tuple[Skill, ...]) -> BaseTool:
-    """read_skill, for these skills only."""
     folders = {skill.name: skill.folder.resolve() for skill in skills}
 
     @tool
@@ -75,16 +71,15 @@ def read_skill_tool(skills: tuple[Skill, ...]) -> BaseTool:
             raise ToolException(f"{file!r} is not a file of skill {name!r}.")
         return path.read_text(encoding="utf-8")
 
-    read_skill.handle_tool_error = True  # a wrong name or file is the agent's to hear
+    read_skill.handle_tool_error = True  # the agent is told about a wrong name or file
     return read_skill
 
 
 class SkillsMiddleware(AgentMiddleware):
-    """An agent's skills: listed at the end of its system prompt, the same on every call so a model's cache of it
-    holds, and read with read_skill. Without skills it adds nothing."""
+    """Lists an agent's skills at the end of its system prompt, the same on every call so the cache stays valid."""
 
     def __init__(self, agent: str, folder: Path = SKILLS, os: str | None = None):
-        """`os` leaves out the skills for another system."""
+        """`os` filters out skills meant for other systems."""
         super().__init__()
         skills = tuple(skill for skill in catalog(folder / agent) if os is None or skill.os in (None, os))
         self.section = section((skill.name, skill.description) for skill in skills) if skills else ""

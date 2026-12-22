@@ -1,8 +1,5 @@
-"""WebRTC video and pointer updates, with human input over a data channel.
-
-Input requires user ownership. The browser draws the pointer separately from
-video; models still receive lossless screenshots. TURN relays media when the
-browser cannot reach the container's addresses."""
+"""The live view over WebRTC: video and pointer updates out, the user's input in over a data channel while they have
+control. Models still get lossless screenshots."""
 
 import asyncio
 import fractions
@@ -24,27 +21,25 @@ from computer_use.desktop.keys import normalize_key
 
 logger = logging.getLogger(__name__)
 
-# Capture on screen changes, capped by ownership mode; a fixed polling tick adds latency.
+# Capture on change, capped by who has control; a fixed polling tick would add latency.
 WATCH_FPS = 30
 CONTROL_FPS = 60
-# Resend a still screen often for a moment after it changes, which keeps sparse updates moving through browser
-# playback and lets the encoder sharpen the picture, then rarely: every resend is a full encode.
+# Resend the still screen often just after a change, so sparse updates keep moving through playback and the encoder
+# sharpens; then rarely, since every resend is a full encode.
 KEEPALIVE_SECONDS = 0.1
 KEEPALIVE_RESENDS = 8
 IDLE_KEEPALIVE_SECONDS = 1.0
 TEXT_BATCH_SECONDS = 0.02
 CLOCK_RATE = 90_000  # RTP's video clock
-# Use a fixed bitrate on this local path: aiortc's REMB ramp repeatedly rebuilds the encoder.
-# A deployment across a real network needs congestion control.
+# Fixed on this local path: aiortc's REMB ramp keeps rebuilding the encoder. A real network needs congestion control.
 BITRATE = 3_000_000
 for codec in (vpx, h264):
     codec.MIN_BITRATE = codec.DEFAULT_BITRATE = codec.MAX_BITRATE = BITRATE
 
 
 class ScreenEncoder(vpx.Vp8Encoder):
-    """aiortc's VP8 encoder with the settings libwebrtc uses to share a screen instead of aiortc's camera ones: no
-    noise reduction, which smears small text, and blocks that barely change are skipped. aiortc 1.16 keeps a codec
-    that is already open at the frame's size and bitrate, so this opens it with those settings."""
+    """aiortc's VP8 encoder with libwebrtc's screen settings: noise reduction off (it smears small text), barely
+    changed blocks skipped. aiortc 1.16 reuses a codec open at the same size and bitrate, so this opens its own."""
 
     def encode(self, frame: VideoFrame, force_keyframe: bool = False) -> tuple[list[bytes], int]:
         opened = self.codec and (self.codec.width, self.codec.height, self.codec.bit_rate)
@@ -56,7 +51,7 @@ class ScreenEncoder(vpx.Vp8Encoder):
             codec.gop_size = 3000
             codec.qmin, codec.qmax = 2, 56
             codec.options = {
-                # aiortc's: real time, a constant bitrate with a 1 s buffer
+                # aiortc's values: real time, constant bitrate with a 1 s buffer
                 "bufsize": str(self.target_bitrate),
                 "cpu-used": "-6",
                 "deadline": "realtime",
@@ -65,9 +60,9 @@ class ScreenEncoder(vpx.Vp8Encoder):
                 "maxrate": str(self.target_bitrate),
                 "overshoot-pct": "15",
                 "undershoot-pct": "100",
-                # libwebrtc's for a screen, where aiortc has 4 and 1. Not its screen-content-mode 2, which sharpened
-                # nothing measurable and drops a frame that overshoots: aiortc still numbers the dropped frame, so
-                # Chrome waited about 3 s for it, then asked for a keyframe (2026-10-06).
+                # libwebrtc's screen values (aiortc uses 4 and 1). Not screen-content-mode 2: it sharpened nothing
+                # measurable and drops overshooting frames, which aiortc still numbers, so Chrome waited about 3 s
+                # and asked for a keyframe (2026-10-06).
                 "noise-sensitivity": "0",
                 "static-thresh": "100",
             }
@@ -85,8 +80,8 @@ DIRECTIONS = ("up", "down", "left", "right")
 
 
 class ScreenTrack(MediaStreamTrack):
-    """The screen as video: a frame each time the screen changes, at most CONTROL_FPS frames a second while the user
-    has control and WATCH_FPS otherwise. Screen captures leave the pointer out; the page draws it (ScreenShare)."""
+    """A frame per screen change, at most CONTROL_FPS while the user has control and WATCH_FPS otherwise. Captures
+    leave the pointer out; the page draws it (ScreenShare)."""
 
     kind = "video"
 
@@ -97,8 +92,9 @@ class ScreenTrack(MediaStreamTrack):
         self.start: float | None = None
         self.due = 0.0
         self.seen = 0  # the screen's change count at the last frame (Computer.next_change)
-        self.image: Image.Image | None = None  # the last capture, sent again while the screen stays as it was
-        self.resends = 0  # times the last capture has been sent again
+        self.image: Image.Image | None = None  # the last capture, resent while the screen stays unchanged
+        self.resends = 0
+        self.failing = False  # captures fail, as warned
 
     async def recv(self) -> VideoFrame:
         changed = True
@@ -111,13 +107,16 @@ class ScreenTrack(MediaStreamTrack):
             seen, self.seen = self.seen, await self.computer.next_change(self.seen, wait)
             changed = self.seen != seen
             self.resends = 0 if changed else self.resends + 1
-            self.due = max(self.due, time.monotonic())  # a late frame does not set off a burst to catch up
+            self.due = max(self.due, time.monotonic())  # no catch-up burst after a late frame
         while changed or self.image is None:
             try:
                 self.image = await self.computer.image()
+                self.failing = False
                 break
             except Exception as error:  # e.g. the display is not up yet: keep the stream, try again
-                logger.warning("live view capture failed: %s", error)
+                if not self.failing:  # once until a capture works again
+                    logger.warning("live view capture failed: %s", error)
+                self.failing = True
                 await asyncio.sleep(1)
         frame = VideoFrame.from_image(self.image)
         frame.pts = round((self.due - self.start) * CLOCK_RATE)
@@ -126,16 +125,15 @@ class ScreenTrack(MediaStreamTrack):
 
 
 class ScreenShare:
-    """The page's WebRTC connections, each to one desktop: its screen and the agent's pointer out, the user's input in
-    while they have control."""
+    """The page's WebRTC connections, one desktop each."""
 
     def __init__(self):
         self.peers: set[RTCPeerConnection] = set()
         self._tasks: set[asyncio.Task] = set()
 
     async def answer(self, offer: str, computer: Computer, control: Control) -> str:
-        """Accept the page's SDP offer for `computer` and return the answer, with every local candidate in it."""
-        # No ICE servers: aiortc would otherwise ask Google's STUN server. The browser brings the TURN server.
+        """Answers the page's SDP offer for `computer`, with every local candidate."""
+        # No ICE servers, or aiortc would ask Google's STUN server; the browser brings the TURN server.
         peer = RTCPeerConnection(RTCConfiguration(iceServers=[]))
         self.peers.add(peer)
 
@@ -158,8 +156,7 @@ class ScreenShare:
         return peer.localDescription.sdp
 
     def _take_input(self, channel: RTCDataChannel, computer: Computer, control: Control) -> None:
-        """Apply a channel's events in order. Pointer moves arrive faster than they can be applied, so a move
-        still waiting is replaced by the next one."""
+        """Applies a channel's events in order. Moves arrive faster than they apply, so a waiting move is replaced."""
         waiting: deque[dict] = deque()
         ready = asyncio.Event()
 
@@ -188,8 +185,8 @@ class ScreenShare:
                     while waiting:
                         event = waiting.popleft()
                         if event.get("type") == "text" and isinstance(event.get("text"), str):
-                            # One IME/dictation burst may arrive a character at a time. Send the burst once;
-                            # never merge across a key or pointer event, which may change the insertion point.
+                            # An IME or dictation burst may arrive a character at a time: send it once, but never
+                            # merge across a key or pointer event, which may move the insertion point.
                             parts = [event["text"]]
                             while True:
                                 while (waiting and waiting[0].get("type") == "text"
@@ -205,7 +202,7 @@ class ScreenShare:
                                     break
                             event = {"type": "text", "text": "".join(parts), "_control_since": event["_control_since"]}
                         await self.apply(event, computer, control)
-            finally:  # the page went away: a key or button the user still held would stay down on the desktop
+            finally:  # the page went away: release whatever the user still held
                 await release_input(control, computer, "user")
 
         worker = asyncio.ensure_future(apply_all())
@@ -215,18 +212,17 @@ class ScreenShare:
         channel.on("close", worker.cancel)
 
     def _report_pointer(self, channel: RTCDataChannel, computer: Computer, control: Control) -> None:
-        """Tell the page on the channel where the agent's pointer is whenever it moves, looked up WATCH_FPS times a
-        second, and null while the user has control (the page draws theirs at their mouse). Screen captures leave the
-        pointer out, and the page draws it sharper than the video could, at one size and in its theme."""
+        """Sends the agent's pointer whenever it moves (checked WATCH_FPS times a second), or null while the user has
+        control. The page draws it sharper than video could, at one size and in its theme."""
 
         async def report() -> None:
-            sent: Point | None = None  # what the page last heard; it starts with nothing to draw
+            sent: Point | None = None  # the page starts with nothing to draw
             while True:
                 await asyncio.sleep(1 / WATCH_FPS)
                 point = None
                 try:
                     here = await computer.cursor_position()
-                except ComputerClosed:  # disconnected: closing the channel has the page connect to it afresh
+                except ComputerClosed:  # disconnected; closing the channel makes the page reconnect
                     channel.close()
                     return
                 except Exception:  # e.g. the display is not up yet: nothing to draw

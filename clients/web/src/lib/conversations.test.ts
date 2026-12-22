@@ -1,7 +1,16 @@
 import { describe, expect, it, vi } from "vitest"
 
 import type { Conversation, RunSummary } from "@/lib/api"
-import { conversationOf, merged, nameOf, sectionsOf } from "@/lib/conversations"
+import {
+  conversationOf,
+  merged,
+  nameOf,
+  sectionsOf,
+  settledStars,
+  starAnswered,
+  starGiven,
+  withStars,
+} from "@/lib/conversations"
 
 vi.mock("@/lib/i18n", async () => {
   const { en } = await import("@/locales/en")
@@ -21,12 +30,14 @@ const run = (over: Partial<RunSummary>): RunSummary => ({
   ended: 2,
   failed: false,
   project: null,
+  starred: false,
   ...over,
 })
 
 const conversation = (over: Partial<Conversation>): Conversation => ({
   id: "r1",
   project: null,
+  starred: false,
   title: null,
   goal: "Open Notepad and type hello",
   last: 1,
@@ -49,6 +60,65 @@ describe("the sidebar's sections", () => {
       ["eval", ["r1", "r3"]],
     ])
     expect(recents.map((c) => c.id)).toEqual(["r2"])
+  })
+  it("lists a starred one apart, still in its project, and out of the recents", () => {
+    const { starred, projects, recents } = sectionsOf([
+      conversation({ id: "r3", last: 3, project: "eval", starred: true }),
+      conversation({ id: "r2", last: 2, starred: true }),
+      conversation({ id: "r1", last: 1, project: "eval" }),
+    ])
+    expect(starred.map((c) => c.id)).toEqual(["r3", "r2"])
+    expect(projects.map(([, items]) => items.map((c) => c.id))).toEqual([
+      ["r3", "r1"],
+    ])
+    expect(recents).toEqual([])
+  })
+  it("shows a star just given at once, the other rows as they were", () => {
+    const one = conversation({ id: "r1" })
+    const two = conversation({ id: "r2", starred: true })
+    const given = starGiven(starGiven({}, "r1", true), "r2", true)
+    const [starred, kept] = withStars([one, two], given)
+    expect(starred).toEqual({ ...one, starred: true })
+    expect(kept).toBe(two)
+    expect(withStars([undefined], given)).toEqual([undefined])
+  })
+})
+
+describe("stars given before the lists have them", () => {
+  // What the lists say, by conversation; a missing one is held by none.
+  const listing = (listed: Record<string, boolean>) => (id: string) =>
+    listed[id]
+
+  it("show the last one given while an earlier ask's answer comes in", () => {
+    // Starred then unstarred at once: the first answer must not take the second away, nor its list agreeing.
+    let stars = starGiven(starGiven({}, "r1", true), "r1", false)
+    stars = starAnswered(stars, "r1", true, true)
+    expect(stars.r1).toEqual({ starred: false, waiting: 1 })
+    expect(settledStars(stars, listing({ r1: false }))).toEqual([])
+    stars = starAnswered(stars, "r1", false, true)
+    expect(settledStars(stars, listing({ r1: true }))).toEqual([])
+    expect(settledStars(stars, listing({ r1: false }))).toEqual(["r1"])
+  })
+
+  it("go back to the lists when the runtime does not take one, unless a later one is out", () => {
+    expect(starAnswered(starGiven({}, "r1", true), "r1", true, false)).toEqual(
+      {}
+    )
+    let stars = starGiven(starGiven({}, "r1", true), "r1", false)
+    stars = starAnswered(stars, "r1", true, false)
+    expect(stars.r1).toEqual({ starred: false, waiting: 1 })
+    // Answered out of order: an earlier one failing last leaves the later one shown.
+    stars = starGiven(starGiven({}, "r1", true), "r1", false)
+    stars = starAnswered(stars, "r1", false, true)
+    stars = starAnswered(stars, "r1", true, false)
+    expect(stars.r1).toEqual({ starred: false, waiting: 0 })
+  })
+
+  it("stay until the lists say so, a refresh that failed keeping them, and go where nothing shows them", () => {
+    const stars = starAnswered(starGiven({}, "r1", true), "r1", true, true)
+    expect(settledStars(stars, listing({ r1: false }))).toEqual([])
+    expect(settledStars(stars, listing({ r1: true }))).toEqual(["r1"])
+    expect(settledStars(stars, listing({}))).toEqual(["r1"])
   })
 })
 
@@ -85,7 +155,12 @@ describe("the lists in one", () => {
 
 describe("a conversation from its runs", () => {
   it("is what the list shows for it: the first run's message and project, the latest title and run", () => {
-    const first = run({ id: "r1", project: "eval", title: "Notepad" })
+    const first = run({
+      id: "r1",
+      project: "eval",
+      starred: true,
+      title: "Notepad",
+    })
     const second = run({
       id: "r2",
       goal: "and save it",
@@ -96,6 +171,7 @@ describe("a conversation from its runs", () => {
     expect(conversationOf([first, second])).toEqual({
       id: "r1",
       project: "eval",
+      starred: true,
       title: "Notepad",
       goal: "Open Notepad and type hello",
       last: 3,

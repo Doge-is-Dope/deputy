@@ -12,18 +12,17 @@ import {
   useOpenedProjectMemory,
 } from "@/lib/memory"
 
-/** A project's rules, those only its conversations are told, from its menu or a line in the conversation: listed as
- * the settings list the user's own (MemoryList), to edit or delete, under a line saying where they are used. Outside
- * the sidebar, beside the settings. */
+/** A project's rules, given only to its conversations, listed like the user's own (MemoryList) under a line saying
+ * where they apply. Rendered outside the sidebar, next to the settings. */
 export function ProjectMemoryDialog({
   names,
 }: {
-  names: Record<string, string> // each project's, by id
+  names: Record<string, string> // by project id
 }) {
   const t = useT()
   const opened = useOpenedProjectMemory()
   const { list, failed } = useMemories()
-  // The project kept while the dialog fades out, so its name and rules stay until it is gone.
+  // The project, kept while the dialog fades out so its name and rules stay until it is gone.
   const [shown, setShown] = useState(opened.project)
   if (opened.project !== null && opened.project !== shown)
     setShown(opened.project)
@@ -32,7 +31,7 @@ export function ProjectMemoryDialog({
   }, [opened.project])
   const rows = (list ?? []).filter((memory) => memory.project === shown)
   const close = () => openProjectMemory(null)
-  // Opened, the focus is on the window itself, as the settings' is, so the close button shows no ring until Tab.
+  // When opened, focus goes to the dialog itself, as in the settings, so the close button shows no ring until Tab.
   const popup = useRef<HTMLDivElement>(null)
 
   return (
@@ -62,8 +61,8 @@ export function ProjectMemoryDialog({
             hint={t.sidebar.projectMemoryEmptyHint}
           />
         ) : (
-          // No card: the rules' words on the dialog's 16 column, under its title's. Scrolled within, the box reaches
-          // into the dialog's padding so a lit rule's light, 8 past its words, is not cut off.
+          // No card: the rules' text sits on the dialog's 16px column, under the title's. It scrolls within, and the
+          // box reaches into the dialog's padding so a highlighted rule's background, 8px past its text, isn't clipped.
           <div className="-mx-4 min-h-0 divide-y overflow-y-auto px-4">
             <MemoryList memories={rows} item={opened.item} onClose={close} />
           </div>

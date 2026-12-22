@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { relative, resolve } from "node:path"
 import ts from "typescript"
 import { expect, it } from "vitest"
@@ -57,4 +57,9 @@ it("builds the Docker image with the Bun version pinned for development and CI",
   const bun = /^COPY --from=oven\/bun:([^\s]+) /m.exec(dockerfile)
   expect(bun).toBeTruthy()
   expect(`bun@${bun?.[1]}`).toBe(manifest.packageManager)
+})
+
+it("keeps Bun the only package manager", () => {
+  for (const lock of ["package-lock.json", "yarn.lock", "pnpm-lock.yaml"])
+    expect(existsSync(new URL(`./${lock}`, import.meta.url)), lock).toBe(false)
 })

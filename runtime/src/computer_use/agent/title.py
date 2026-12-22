@@ -1,4 +1,4 @@
-"""Name conversations from their first message in a background model call; a later run may retry a failed title."""
+"""Titles conversations from their first message with a background model call. A later run retries a failure."""
 
 import asyncio
 import re
@@ -14,8 +14,7 @@ from computer_use.prompts.title import TITLE_PROMPT
 from computer_use.agent.history import has_title
 from computer_use.agent.trajectory import Trajectory
 
-# The title model when the settings name none, and its effort (or the lowest the model takes): a title needs little
-# reasoning.
+# Used when the settings name no title model. A title needs little reasoning.
 MODEL = "openai:gpt-6-luna"
 EFFORT = "low"
 MESSAGE_CHARS = 2000
@@ -36,7 +35,7 @@ class Title(BaseModel):
 
 
 def clean(text: str) -> str | None:
-    """The title in a model's reply, cleaned and cut to MAX_CHARS; None when nothing is left."""
+    """The reply's title, cleaned and cut to MAX_CHARS, or None if nothing is left."""
     line = next((line.strip() for line in text.splitlines() if line.strip()), "")
     line = re.sub(r"^(?:title\s*[:：]\s*)", "", line, flags=re.IGNORECASE)
     line = line.strip().strip(QUOTES).strip().lstrip("#*- ").rstrip("*").strip().rstrip(TRAILING).strip(QUOTES).strip()
@@ -47,7 +46,7 @@ def clean(text: str) -> str | None:
 
 
 def title_model(settings: Settings) -> Choice:
-    """The model that names conversations, whatever the user chose for the agents."""
+    """The title model, whatever the user chose for the agents."""
     model = settings.title_model or MODEL
     return Choice(model, clamp(EFFORT, efforts(model)))
 
@@ -55,8 +54,7 @@ def title_model(settings: Settings) -> Choice:
 async def generate_title(
     settings: Settings, message: str, choice: Choice | None = None
 ) -> tuple[str, dict[str, int]] | None:
-    """A title for a conversation that opens with `message`, and the tokens it took; None when the reply held none, or
-    the call failed or took too long, which is said on the terminal and is otherwise no error."""
+    """A title for a conversation opening with `message`, and its tokens. None on failure, which is only printed."""
     prompt = [SystemMessage(TITLE_PROMPT), HumanMessage(message[:MESSAGE_CHARS])]
     try:
         model = build_chat_model(choice or title_model(settings), settings)
@@ -75,7 +73,7 @@ async def generate_title(
 
 
 async def name(settings: Settings, log: Trajectory, thread: str) -> None:
-    """Title the conversation `thread` into this run's log, unless it is named already."""
+    """Record a title for `thread` in this run's log, unless it already has one."""
     store = log.store
     if thread != log.run and await has_title(store, thread):
         return
@@ -83,7 +81,7 @@ async def name(settings: Settings, log: Trajectory, thread: str) -> None:
     message = events[0]["goal"]
     started, choice = time.monotonic(), title_model(settings)
     named = await generate_title(settings, message, choice)
-    # Not one deleted meanwhile, whose runs were erased together, nor one the user named meanwhile.
+    # Skip a conversation deleted or titled by the user meanwhile.
     runs = await store.runs(thread)
     if named is not None and any(run.id == log.run for run in runs) and not await has_title(store, thread):
         title, usage = named
@@ -91,15 +89,14 @@ async def name(settings: Settings, log: Trajectory, thread: str) -> None:
 
 
 class Titles:
-    """Title jobs owned by the runtime, at most one per conversation; they outlive the run that started them."""
+    """At most one title job per conversation; jobs outlive the run that started them."""
 
     def __init__(self, settings: Settings):
         self.settings = settings
         self.tasks: dict[str, asyncio.Task] = {}
 
     def start(self, log: Trajectory, thread: str) -> None:
-        """Name the conversation in the background unless it is named or being named. A title that cannot be made is no
-        error for the run."""
+        """Title the conversation in the background unless it has a title or one is being made."""
         if thread in self.tasks:
             return
         task = asyncio.create_task(name(self.settings, log, thread))

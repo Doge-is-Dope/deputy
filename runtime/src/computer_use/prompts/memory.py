@@ -1,5 +1,5 @@
-"""What the main agent is told of memory: how to write it, when the user lets it learn, and what it remembers, when
-the user lets it use that; and how a task handed over hears the rules it was given."""
+"""Memory text: how to write memories (when the user lets the agent learn), what it remembers (when the user lets it
+use them), and the rules a task was given."""
 
 from collections.abc import Sequence
 
@@ -42,11 +42,11 @@ def line(memory: Memory) -> str:
 
 
 def recalled(memories: Sequence[Memory]) -> str:
-    """The section of the main agent's system prompt listing what it remembers; empty with nothing to list."""
+    """The system prompt section listing what the main agent remembers, or ""."""
     return RECALLED + "\n".join(line(memory) for memory in memories) if memories else ""
 
 
 def handed(memories: Sequence[Memory]) -> str:
-    """The rules a task was handed over with, word for word, for the opening of the agent that does it."""
+    """The rules a task was given, for its opening message."""
     listed = "\n".join(f"- {memory.text} (why: {memory.why}; applies: {memory.applies})" for memory in memories)
     return f"{HANDED}\n{listed}" if memories else ""

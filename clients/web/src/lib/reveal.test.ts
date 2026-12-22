@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { cut, Pace, STEP_MS } from "@/lib/reveal"
+import { cut, kept, Pace, STEP_MS } from "@/lib/reveal"
 
 /**
  * Plays batches (`[time, characters]`) into a pace as the page would: a step as each comes and one every STEP_MS,
@@ -150,5 +150,20 @@ describe("cut", () => {
     expect(cut("好😀", 2)).toBe(3)
     expect(cut("好😀", 3)).toBe(3)
     expect(cut("好看", 1)).toBe(1)
+  })
+})
+
+describe("kept", () => {
+  it("shows a citation put among written words and keeps what was still to come", () => {
+    const before = "Rain by noon. Bring a coat and"
+    const after =
+      "Rain by noon. ([cwa.gov.tw](<https://cwa.gov.tw/>)) Bring a coat and an umbrella."
+    // Twenty shown and ten still to come: the citation shows at once, and as many are still to come.
+    const shown = kept(before, 20, after)
+    expect(after.slice(0, shown)).toContain("cwa.gov.tw")
+    expect(after.length - shown).toBe(before.length - 20)
+  })
+  it("shows nothing more than there is", () => {
+    expect(kept("abc", 1, "")).toBe(0)
   })
 })

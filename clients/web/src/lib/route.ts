@@ -1,24 +1,19 @@
-// The open conversation lives in the URL, #/run/<id> (its first run's id), so a reload or a shared link reopens it;
-// none means a new task.
+// The open conversation is #/run/<first run's id>, so a reload or a shared link reopens it. No id: a new task.
 
-/** The link that opens a conversation, or a new task for null. */
 export const runHref = (run: string | null) => (run ? `#/run/${run}` : "#")
 
-/** The conversation the URL opens; null for a new task. */
 export const runFromHash = () =>
   window.location.hash.match(/^#\/run\/([\w-]+)$/)?.[1] ?? null
 
-/** Opens a conversation, or a new task for null. */
 export function openRun(run: string | null) {
   window.location.hash = runHref(run).slice(1)
 }
 
-// A project's home, #/project/<id>, where a new conversation begins in it.
+// A project's home is #/project/<id>; a conversation started there goes into it.
 
 export const projectHref = (project: string) =>
   `#/project/${encodeURIComponent(project)}`
 
-/** The project whose home the URL opens; null elsewhere. */
 export const projectFromHash = () => {
   const match = window.location.hash.match(/^#\/project\/(.+)$/)
   return match ? decodeURIComponent(match[1]) : null

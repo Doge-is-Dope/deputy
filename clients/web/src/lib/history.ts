@@ -1,4 +1,4 @@
-/** Latest turns on first open; keep the first loaded turn when newer turns arrive. */
+/** Latest turns on first open; the first loaded turn stays when newer ones arrive. */
 export const HISTORY_PAGE = 10
 
 export function historyStart(runs: string[], first: string | null) {

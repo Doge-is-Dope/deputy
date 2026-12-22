@@ -1,7 +1,5 @@
-"""Steering messages, read after the current action and before the next model call.
-
-A queued message waits, read by no agent, for the run to end; it and the unread ones continue in the next run. All
-access is on the server's event loop, so no lock is needed."""
+"""Steering messages, read after the current action and before the next model call. Queued and unread messages carry
+over to the next run. All access is on the server's event loop, so no lock is needed."""
 
 import asyncio
 import time
@@ -12,7 +10,7 @@ from dataclasses import dataclass, field
 from computer_use.storage import MAIN
 from computer_use.agent.trajectory import Trajectory
 
-# The reader name of an agent the main agent hands work to; the main agent reads as MAIN.
+# Reader name for task agents. The main agent reads as MAIN.
 SUBAGENT = "subagent"
 
 
@@ -23,21 +21,20 @@ class Message:
     time: float
     read_by: set[str] = field(default_factory=set)
     queued: bool = False
-    computers: tuple[str, ...] = ()  # the saved computers it names, by id
+    computers: tuple[str, ...] = ()  # ids of the saved computers it names
 
 
 class Inbox:
-    """A run's messages from the user, oldest first, and which agent has read each."""
+    """A run's user messages, oldest first, and which agent has read each."""
 
     def __init__(self):
         self._messages: list[Message] = []
         self.closed = False
-        self.log: Trajectory | None = None  # where the first read of each message is logged, once the run has one
+        self.log: Trajectory | None = None  # logs each message when first read
         self._arrived = asyncio.Event()
 
     def put(self, text: str, queued: bool = False, computers: Sequence[str] = ()) -> Message | None:
-        """Take a message for the run, or `queued` for the next one, naming `computers` by id; None once the run has
-        ended."""
+        """Add a message for this run, or the next if `queued`. None once the run has ended."""
         if self.closed:
             return None
         message = Message(str(uuid.uuid4()), text, time.time(), queued=queued, computers=tuple(computers))
@@ -58,7 +55,7 @@ class Inbox:
             await self._arrived.wait()
 
     def take(self, reader: str) -> list[Message]:
-        """The messages this agent has not read yet, now read. The first agent to read one logs it."""
+        """Return and mark the reader's unread messages. The first reader logs each."""
         new = [message for message in self._steering() if reader not in message.read_by]
         for message in new:
             if not message.read_by and self.log is not None:
@@ -79,7 +76,7 @@ class Inbox:
         return [message for message in self._messages if message.read_by]
 
     def withdraw(self, id: str) -> bool:
-        """Take back a message no agent has read yet, or one queued; False once one has, or if it is not here."""
+        """Remove a message no agent has read yet. False if read or not here."""
         message = next((each for each in self._messages if each.id == id), None)
         if message is None or message.read_by:
             return False
@@ -87,7 +84,6 @@ class Inbox:
         return True
 
     def close(self) -> list[Message]:
-        """Take no more messages, and return those the main agent has not read, queued ones included, in the order
-        sent."""
+        """Stop accepting messages; return those the main agent hasn't read, queued ones included, in order."""
         self.closed = True
         return [message for message in self._messages if MAIN not in message.read_by]

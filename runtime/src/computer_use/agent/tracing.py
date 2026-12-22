@@ -1,5 +1,5 @@
-"""Keeps optional LangSmith traces small: model calls keep full text context, graph nodes only the newest message;
-images and files, encrypted reasoning and repeated tool schemas are omitted."""
+"""Keeps optional LangSmith traces small: model calls keep their full text, graph nodes only the newest message, and
+media, encrypted reasoning and repeated tool schemas are left out."""
 
 from dataclasses import fields, is_dataclass, replace
 from functools import cache
@@ -15,20 +15,19 @@ NOT_TRACED = "[not traced]"
 
 @cache
 def configure_tracing() -> None:
-    """Once per process: LangChain's tracer uses this client for every run."""
+    """Once per process; LangChain's tracer then uses this client for every run."""
     if tracing_is_enabled():
         client = langsmith.Client(hide_inputs=for_trace, hide_outputs=for_trace)
         langsmith.configure(client=client)
 
 
 def is_media(value) -> bool:
-    # A model call's messages are traced serialized, with images as OpenAI-style "image_url" blocks; a file is "file"
-    # in both forms.
+    # Serialized model-call messages carry images as OpenAI-style "image_url" blocks.
     return isinstance(value, dict) and value.get("type") in ("image", "image_url", "file")
 
 
 def for_trace(value):
-    """A copy of a run's inputs or outputs for LangSmith, leaving the traced objects alone."""
+    """A copy for LangSmith, leaving the traced objects alone."""
     if isinstance(value, BaseMessage):
         update = {"content": for_trace(value.content), "additional_kwargs": for_trace(value.additional_kwargs)}
         return value.model_copy(update=update)

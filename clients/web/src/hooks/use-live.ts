@@ -10,8 +10,7 @@ import { api } from "@/lib/api"
 
 type LiveState = "connecting" | "live" | "retrying"
 
-// How long to wait for ICE candidates (the TURN server's included) before sending the offer anyway, and
-// before trying again after a connection fails.
+// The wait for ICE candidates before sending the offer anyway, and before retrying a failed connection.
 const GATHER_MS = 3000
 const RETRY_MS = 3000
 
@@ -22,7 +21,7 @@ function onVisibility(change: () => void) {
 
 const pageVisible = () => document.visibilityState === "visible"
 
-/** Resolves once the browser has all its candidates, so one offer carries them (no trickle ICE). */
+/** All candidates go in one offer (no trickle ICE). */
 function gathered(peer: RTCPeerConnection) {
   return new Promise<void>((resolve) => {
     const done = () => {
@@ -48,15 +47,13 @@ export type LiveInput =
   | { type: "key"; key: string; down: boolean }
   | { type: "text"; text: string }
 
-/** A point on the desktop, in screen pixels. */
+/** In screen pixels. */
 export type ScreenPoint = { x: number; y: number }
 
 /**
- * The desktop over WebRTC: its video, and a channel for the user's input (which the runtime applies only
- * while the user has control) that also brings where the agent's pointer is, for the page to draw: screen
- * captures leave the pointer out. Reconnects on its own when the connection drops. Closes while the page is
- * hidden, so the runtime encodes no video nobody sees. `iceServers` is null until the runtime's status says
- * which to use, and `desktop` null while no computer is connected.
+ * The desktop over WebRTC: video plus an input channel (applied only while the user has control) that also reports
+ * the agent's pointer, which captures leave out. Reconnects on drops; closes while the page is hidden, so no unseen
+ * video is encoded. `iceServers` is null until the status names them; `desktop` is null while none is connected.
  */
 export function useLive(
   iceServers: RTCIceServer[] | null,
@@ -65,14 +62,13 @@ export function useLive(
   const [stream, setStream] = useState<MediaStream | null>(null)
   const [state, setState] = useState<LiveState>("connecting")
   const [attempt, setAttempt] = useState(0)
-  // Null while the user has control: the page draws their pointer at their mouse.
+  // Null while the user has control: the page draws it at their mouse.
   const [pointer, setPointer] = useState<ScreenPoint | null>(null)
   const channel = useRef<RTCDataChannel | null>(null)
   // A new array arrives with every status poll; reconnect only when the servers themselves change.
   const servers = iceServers === null ? null : JSON.stringify(iceServers)
   const visible = useSyncExternalStore(onVisibility, pageVisible)
-  // A connection to another computer, or one opened again as the page comes back, starts afresh: the last
-  // one's picture is old, and it isn't live until the new one is.
+  // A new computer or a reopened page starts fresh: the last picture is stale.
   const target = visible ? desktop : null
   const [last, setLast] = useState(target)
   if (last !== target) {
@@ -88,8 +84,8 @@ export function useLive(
     let closed = false
     let timer = 0
     const ice: RTCIceServer[] = JSON.parse(servers)
-    // A TURN server means the runtime's own addresses can't be reached, so only its relay is offered: the browser's
-    // own addresses would be of no use, and its masked (.local) ones hold up the runtime's answer by a second.
+    // With a TURN server the runtime's addresses can't be reached, so only the relay is offered. The browser's masked
+    // (.local) addresses would delay the answer by a second.
     const peer = new RTCPeerConnection({
       iceServers: ice,
       iceTransportPolicy: ice.length ? "relay" : "all",
@@ -128,8 +124,7 @@ export function useLive(
         )
     }
     peer.ontrack = (event) => {
-      // Play frames as soon as they arrive rather than buffering for smoothness: the desktop answers the
-      // user's own clicks and keys, so delay shows more than an occasional stutter.
+      // No buffering: delay on the user's own clicks shows more than an occasional stutter.
       const receiver = event.receiver as RTCRtpReceiver & {
         jitterBufferTarget?: number | null
       }
@@ -144,7 +139,7 @@ export function useLive(
     async function connect() {
       await peer.setLocalDescription(await peer.createOffer())
       await gathered(peer)
-      // Without a candidate (the TURN server out of reach) the connection would never fail, only wait.
+      // Without a candidate (the TURN server is out of reach) the connection would never fail, only hang.
       if (!peer.localDescription!.sdp.includes("a=candidate:"))
         throw new Error("no ICE candidates")
       const answer = await api.live(on, peer.localDescription!.sdp)

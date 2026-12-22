@@ -1,5 +1,5 @@
-"""Memories as files: data/users/<user>/memory/<id>.md, the rule as the body under a header of its other fields, one
-JSON value a line, so a person can read and fix one by hand."""
+"""Memories as files at data/users/<user>/memory/<id>.md: a header of one JSON field per line, then the rule, so a
+person can fix one by hand."""
 
 import asyncio
 import fcntl

@@ -1,5 +1,5 @@
-"""One desktop task's commands and browser calls on Windows: sent only while the agent may act, their result told
-with the screen after them."""
+"""Runs one desktop task's commands and browser calls on Windows. Calls are sent only while the agent may act. A
+command's result comes with the screen after it; a browser call's result is text only (see Commands.browse)."""
 
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
@@ -8,19 +8,18 @@ from computer_use.computers import ComputerError
 from computer_use.desktop.executor import ActionResult, Executor
 from computer_use.native import HostError
 from computer_use.native.lease import Lease
+from computer_use.prompts import notes
 
-# What a command printed, as the model reads it: its end, where the errors are.
+# A command's output keeps its end, where the errors are.
 MAX_OUTPUT_CHARACTERS = 12_000
-# How much longer than the command's own deadline its reply is waited for.
+# Beyond the command's own deadline.
 REPLY_MARGIN_SECONDS = 15
-# The host's deadline for one browser call.
 BROWSER_SECONDS = 60
-# How long the screen is watched for what a command opens to show; it is shown as soon as it has drawn.
+# How long to watch for what a command opens; the screen is shown once drawn.
 PROGRAM_SECONDS = 3.0
 
 
 def report(result: dict) -> str:
-    """How a command ended and what it printed."""
     seconds = f"{result['durationMs'] / 1000:.1f} s"
     match result["state"]:
         case "timed_out":
@@ -40,7 +39,7 @@ def report(result: dict) -> str:
 
 
 def page_report(result: dict) -> str:
-    """What a browser call returned: its text, the start kept, where a page snapshot begins."""
+    """A browser call's text result. Long text keeps its start, where a page snapshot begins."""
     text = "\n".join(block["text"] for block in result.get("content", []) if block.get("type") == "text").strip()
     if len(text) > MAX_OUTPUT_CHARACTERS:
         text = text[:MAX_OUTPUT_CHARACTERS] + "\n(Only the start is shown.)"
@@ -62,8 +61,8 @@ class Commands:
         return await self._call(send, report, "the command may have run", opens=opens)
 
     async def browse(self, name: str, args: dict) -> ActionResult:
-        """A browser call's text alone: the screen comes once before the next model call (middleware.desktop), not after
-        each of several calls in one reply. A failed call, or one whose outcome is unknown, is a failure."""
+        """Only a browser call's text: the screen goes once before the next model call (middleware.desktop). A call
+        with an unknown outcome counts as failed."""
         def send(target: dict) -> Awaitable[dict]:
             return self.lease.channel.call_tool(name, target, args, timeout=BROWSER_SECONDS + REPLY_MARGIN_SECONDS)
 
@@ -79,25 +78,25 @@ class Commands:
                 return held
             target = self.lease.target
             if target is None:
-                return ActionResult(False, f"Not executed: Windows tools are unavailable right now ({self.lease.problem}).")
+                return ActionResult(False, f"Not executed: {notes.no_lease(self.lease.problem)}.")
             try:
                 result = await send(target)
             except HostError as error:
                 if not error.sent:
                     return ActionResult(False, f"Not executed: {error}")
-                text, failed = f"Outcome unknown: {unknown} ({error}). Check before running it again.", True
+                text, failed = f"Outcome unknown: {unknown} ({notes.clause(str(error))}). Check before running it again.", True
             else:
                 text, failed = told(result), bool(result.get("isError"))
-            # Whatever the call did, the screen the model saw is no longer the one to compare with.
+            # Whatever it did, the screen the model saw is no longer the one to compare against.
             self.executor.clear_unchanged()
             if not shown:
                 self.executor.unshown = True
                 return ActionResult(not failed, text)
             try:
-                # What a command opens draws after it ends: shown once it has, not a look before.
+                # What a command opens draws after it ends.
                 shot = await self.executor.settled(PROGRAM_SECONDS) if opens else None
                 return replace(await self.executor.observe(text, shot), ok=True)
             except ComputerError as error:
                 return ActionResult(True, f"{text}\nNo screenshot: {error}")
-        finally:  # an approval covers the one call it was given for
+        finally:  # an approval covers only the one call it was given for
             self.executor.approved = False

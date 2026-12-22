@@ -7,14 +7,17 @@ import {
 } from "react"
 
 import { eventsUrl, RETRY_MS, type RunEvent } from "@/lib/api"
-import { applyEventBatch, readEvents, type EventBatchItem } from "@/lib/events"
+import {
+  applyEventBatch,
+  NO_SEARCH,
+  readEvents,
+  type DraftSearch,
+  type EventBatchItem,
+} from "@/lib/events"
 import { mergeSession, sameLogs, type SessionLog } from "@/lib/logs"
 import { answered } from "@/lib/session"
 
-/**
- * Where a run's stream stands: connecting the first time, open, waiting to connect again after it dropped or could not
- * connect, missing (the runtime has no such run), or done (nothing more will come).
- */
+/** "missing": the runtime has no such run. "done": nothing more will come. */
 export type StreamPhase =
   "connecting" | "open" | "retrying" | "missing" | "done"
 
@@ -23,19 +26,20 @@ type Stream = {
   phase: StreamPhase
   draft: string
   final: boolean
+  search: DraftSearch
   streamed: ReadonlySet<number>
 }
 
-// A run's stream before anything of it has come.
 const FRESH: Stream = {
   events: [],
   phase: "connecting",
   draft: "",
   final: false,
+  search: NO_SEARCH,
   streamed: new Set(),
 }
 
-/** One run's stream, read by everything on the page that shows that run: its conversation and the live view. */
+/** Shared by everything showing the run: its conversation and the live view. */
 type Shared = {
   state: Stream
   readers: Set<{ changed: () => void; ended: () => void }>
@@ -43,16 +47,13 @@ type Shared = {
   close: () => void
 }
 const streams = new Map<string, Shared>()
-// A run that has ended logs nothing more its view shows, so its events stay for the next time it is read: the most
-// recently read of those no one reads now, oldest first.
+// Ended runs' events are kept for the next read. `ended` holds those no one reads now, oldest first.
 const KEEP_ENDED = 100
 const ended = new Set<string>()
 
 /**
- * Starts reading a run's stream, from the run's start. A stream that drops or can't connect is tried again on its own,
- * from the event after the last one received (Last-Event-ID), so what is shown stays. Read with fetch rather than
- * EventSource, which gives up for good on a response that is not 200 (the dev server's 502 while the runtime restarts)
- * and can't tell a missing run (404) from one that can't be reached.
+ * Retries on its own from the event after the last one (Last-Event-ID), so what is shown stays. Uses fetch because
+ * EventSource gives up on any non-200 (the dev server's 502 during a restart) and can't tell 404 from unreachable.
  */
 function openStream(run: string): Shared {
   const shared: Shared = {
@@ -65,8 +66,7 @@ function openStream(run: string): Shared {
     shared.state = { ...shared.state, ...change(shared.state) }
     for (const reader of shared.readers) reader.changed()
   }
-  // A long run replays hundreds of events at once, and a reply comes a few words at a time: render them once per
-  // frame, not once each, in the order they came.
+  // A replay brings hundreds of events and a reply arrives a few words at a time, so render once per frame.
   let pending: EventBatchItem[] = []
   let frame = 0
   const flush = () => {
@@ -75,8 +75,13 @@ function openStream(run: string): Shared {
     pending = []
     if (batch.length) update((current) => applyEventBatch(current, batch))
   }
-  const write = (draft: string, whole: boolean, final = false) => {
-    pending.push({ draft, whole, final })
+  const write = (
+    draft: string,
+    whole: boolean,
+    final = false,
+    search = NO_SEARCH
+  ) => {
+    pending.push({ draft, whole, final, search })
     frame ||= requestAnimationFrame(flush)
   }
   const url = eventsUrl(run)
@@ -105,7 +110,7 @@ function openStream(run: string): Shared {
       if (!response.ok || !response.body) throw new Error(response.statusText)
       failures = 0
       update(() => ({ phase: "open" }))
-      // What was written of a reply before the stream dropped may be logged by now: it comes again, as it is now.
+      // A partial reply from before the drop may be logged by now; it arrives again as it stands.
       write("", true)
       const ended = await readEvents(
         response.body,
@@ -119,14 +124,18 @@ function openStream(run: string): Shared {
       if (ended) {
         cancelAnimationFrame(frame)
         flush()
-        update(() => ({ phase: "done", draft: "", final: false }))
+        update(() => ({
+          phase: "done",
+          draft: "",
+          final: false,
+          search: NO_SEARCH,
+        }))
         for (const reader of shared.readers) reader.ended()
         return
       }
     } catch {
       if (stop.signal.aborted) return
     }
-    // It dropped, or could not connect: try again in a while.
     update(() => ({ phase: "retrying" }))
     waiting = true
     timer = window.setTimeout(
@@ -148,14 +157,11 @@ function openStream(run: string): Shared {
   return shared
 }
 
-/**
- * Reads a run's stream as long as anything on the page does: the first reader opens it, the last one to go closes it.
- * A reader that comes once the run has ended (another kept its stream, or it was kept as it ended) is told so at once.
- */
+/** The first reader opens the stream and the last closes it. A reader arriving after the end is told at once. */
 function readStream(run: string, changed: () => void, onEnded: () => void) {
   let shared = streams.get(run)
   if (!shared) streams.set(run, (shared = openStream(run)))
-  // Read again, none of its replies is being written as the page looks on.
+  // Read again after it ended, so no reply is being written live.
   else if (ended.delete(run))
     shared.state = { ...shared.state, streamed: FRESH.streamed }
   const reader = { changed, ended: onEnded }
@@ -163,13 +169,12 @@ function readStream(run: string, changed: () => void, onEnded: () => void) {
   if (shared.state.phase === "done") onEnded()
   return () => {
     shared.readers.delete(reader)
-    // Closed once nothing reads it after this change: a reader that comes back at once, as when a session's view
-    // reads one more of its logs and subscribes again, keeps it as it is, its replies seen being written included.
+    // A reader that resubscribes at once (a session's view adding a log) keeps it as is, with replies being written.
     queueMicrotask(() => leave(run, shared))
   }
 }
 
-/** Close a stream nothing reads any more, keeping it a while if its run has ended. */
+/** Closes a stream nothing reads, keeping an ended run's a while. */
 function leave(run: string, shared: Shared) {
   if (shared.readers.size || streams.get(run) !== shared) return
   shared.close()
@@ -185,7 +190,7 @@ function leave(run: string, shared: Shared) {
   }
 }
 
-/** A run's logged events; transient draft changes keep the same list and do not redraw the live view. */
+/** Changes to the reply being written keep the same list, so the live view doesn't redraw. */
 export function useRunLog(run: string | null): RunEvent[] {
   const subscribe = useCallback(
     (changed: () => void) =>
@@ -200,14 +205,22 @@ export function useRunLog(run: string | null): RunEvent[] {
 
 const NOTHING_MERGED = { events: [] as RunEvent[], streamed: new Set<number>() }
 
-/** The reply a session's main agent is writing, in whichever of its turns, and whether it is the final one. */
-function draftOf(states: readonly Stream[]): { draft: string; final: boolean } {
-  const writing = states.find((state) => state.draft || state.final)
-  return { draft: writing?.draft ?? "", final: writing?.final ?? false }
+function draftOf(states: readonly Stream[]): {
+  draft: string
+  final: boolean
+  search: DraftSearch
+} {
+  const writing = states.find(
+    (state) => state.draft || state.final || state.search !== NO_SEARCH
+  )
+  return {
+    draft: writing?.draft ?? "",
+    final: writing?.final ?? false,
+    search: writing?.search ?? NO_SEARCH,
+  }
 }
 
-/** Where the session's streams stand together: missing if its first log is, done once all are, else retrying or open
- * if any is. */
+/** Missing if the first log is, done once all are, else retrying or open if any is. */
 function phaseOf(states: readonly Stream[]): StreamPhase {
   if (states[0]?.phase === "missing") return "missing"
   if (
@@ -220,10 +233,8 @@ function phaseOf(states: readonly Stream[]): StreamPhase {
 }
 
 /**
- * A session's events, from the streams of all its logs (`logs`: its first turn first, then its later turns and its
- * tasks), merged as the conversation shows them (lib/logs.ts); it ends once it is `quiet`, no longer in progress.
- * Includes the reply the main agent is writing in the turn under way, and those the page saw
- * being written; `onDone` once each log has ended; a change of `wake` tries a dropped stream again at once.
+ * A session's logs (first turn first) merged as the conversation shows them (lib/logs.ts), with replies being written.
+ * Ends once `quiet`. `onDone` fires once each log has ended; a change of `wake` retries a dropped stream at once.
  */
 export function useSessionEvents(
   logs: readonly string[],
@@ -246,8 +257,8 @@ export function useSessionEvents(
     },
     [key]
   )
-  // The same list while no stream changed: a new one on every read would draw the session again each time. And the
-  // same logs while only the reply being written changed: its frames merge nothing again.
+  // Stable while no stream changed, or the session redraws; the logs stay when only the reply changed, so frames
+  // don't merge everything again.
   const kept = useRef<{
     key: string
     states: Stream[]
@@ -274,8 +285,7 @@ export function useSessionEvents(
   useEffect(() => {
     for (const run of key.split(" ")) streams.get(run)?.retryNow()
   }, [key, wake])
-  // A session that is over is drawn once all its logs are read: a task whose own log has yet to come would seem to
-  // run on until the session's last event, and a clock shown never goes back.
+  // Drawn once all logs are read: a task without its log would seem to run to the end, and a clock never goes back.
   const read = states.every(
     (state) => state.phase === "done" || state.phase === "missing"
   )

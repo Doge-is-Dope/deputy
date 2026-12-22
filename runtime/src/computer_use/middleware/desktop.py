@@ -1,5 +1,5 @@
-"""A desktop task's guard: it holds steps that need approval, stops a task that is stuck, declined or disconnected,
-waits while the user has control, re-observes after either, and prunes old screenshots."""
+"""A desktop task's guard: holds steps for approval, stops stuck, declined or disconnected tasks, waits while the user
+has control, and re-observes after a takeover or reconnect."""
 
 import asyncio
 from typing import Literal
@@ -21,22 +21,21 @@ from computer_use.prompts.computer import (
 from computer_use.tools.common import not_executed
 from computer_use.tools.desktop import content
 
-# Why this guard ended a task: its actions kept leaving the screen as it was, the desktop did not reconnect, or the user
-# declined MAX_DECLINES of its steps (middleware.approvals).
+# Why this guard ended a task: STOP_REPEATS unchanged repeats (desktop.executor), no reconnect, or MAX_DECLINES
+# declined steps (middleware.approvals).
 Stop = Literal["stuck", "disconnected", "declined"]
 
 
 class Turn:
-    """One reply's calls, run one after another in the order the model sent them; one whose earlier call failed or did
-    not run does not run either."""
+    """One reply's calls, run in order. Once one fails or doesn't run, the rest don't run either."""
 
     def __init__(self, calls: list[dict]):
         loop = asyncio.get_running_loop()
         self.ok = {call["id"]: loop.create_future() for call in calls}
-        self.before = dict(zip(self.ok, [None, *self.ok]))  # each call's id, the call right before it
+        self.before = dict(zip(self.ok, [None, *self.ok]))  # call id -> previous call's id
 
     async def ready(self, call: dict) -> bool:
-        """Wait for the call before this one; whether every call before it succeeded."""
+        """Wait for the previous call; whether every earlier one succeeded."""
         before = self.before.get(call["id"])
         return before is None or await self.ok[before]
 
@@ -46,10 +45,9 @@ class Turn:
 
 
 class DesktopMiddleware(SubagentMiddleware):
-    """A desktop task's guard. It extends the guard rather than running beside it: what the main agent told it is
-    folded into a fresh screen before plain steering would read it, and a held step's refusal is logged by the guard
-    like any result. Hooks before the model run in stack order but tool wrappers nest first-outermost, so no order of
-    two separate middleware keeps both."""
+    """Subclasses SubagentMiddleware rather than running beside it: main-agent messages must fold into a fresh screen
+    before plain steering reads them, and a held step's refusal must be logged like any result. Before-model hooks run
+    in stack order but tool wrappers nest first-outermost, so no order of two middleware gets both right."""
 
     def __init__(
         self,
@@ -59,7 +57,7 @@ class DesktopMiddleware(SubagentMiddleware):
         web_url: str,  # where the user watches and takes over
         confirm: Confirmations,
         inbox: Inbox,
-        desktop: str,  # its name, said when it drops
+        desktop: str,  # its name, for disconnect notes
     ):
         super().__init__(log, inbox)
         self.executor = executor
@@ -71,10 +69,8 @@ class DesktopMiddleware(SubagentMiddleware):
 
     @hook_config(can_jump_to=["end"])
     async def abefore_model(self, state, runtime) -> dict | None:
-        """End a task that is stuck or whose steps the user keeps declining. Wait for the desktop, then while the user
-        has control; after either, hand the model a fresh screen with what the main agent told it meanwhile. The
-        desktop comes first: one that does not reconnect ends the task whoever has control. Once the user hands
-        control back, wait for the desktop again: it may have gone meanwhile."""
+        """End a stuck or repeatedly declined task. Wait for the desktop, then show a fresh screen with anything the main
+        agent said meanwhile."""
         if self.closes():
             return {"jump_to": "end"}
         if self.executor.stuck:
@@ -84,20 +80,8 @@ class DesktopMiddleware(SubagentMiddleware):
             return await self.stop(f"Stopped: the user declined {self.confirm.declined} of its steps.", "declined",
                              count=self.confirm.declined)
         changes: list[str] = []
-        try:
-            lost = await self.reconnect(changes)
-            if self.control.read().owner == "user":
-                self.log.note(
-                    f"The user has control. Return it on {self.web_url} or run `computer-use return`.",
-                    "userControl",
-                )
-            held = await self.control.wait_for_agent()
-            if held is not None:
-                self.log.note(f"Control returned after {held:.0f}s; re-observing.", "controlReturned", seconds=held)
-                changes.append(user_had_control(held))
-                lost = await self.reconnect(changes) or lost
-        except Disconnected as gone:
-            return await self.stop(f"Stopped: {gone}.", "disconnected", seconds=gone.seconds)
+        if ended := await self.wait(changes):
+            return ended
         if not changes and not self.executor.unshown:
             return await super().abefore_model(state, runtime)
         sent = self.inbox.take(SUBAGENT)
@@ -106,7 +90,7 @@ class DesktopMiddleware(SubagentMiddleware):
         if sent:
             note = f"{notes.told([each.text for each in sent])}\n\n{note}"
         message = HumanMessage(content=content(await self.executor.observe(note)))
-        await self.log.input(message, ("reconnected" if lost else "returned") if changes else "observe")
+        await self.log.input(message)
         return {"messages": [message]}
 
     @hook_config(can_jump_to=["model"])
@@ -128,32 +112,48 @@ class DesktopMiddleware(SubagentMiddleware):
                 return result
             await self.log.action(call, result)
             return result
-        finally:  # one that was cancelled or failed lets the calls after it go, as not run
+        finally:  # a cancelled or failed call releases the later ones, which then don't run
             turn.finish(call, ok)
 
-    async def reconnect(self, changes: list[str]) -> bool:
-        """Wait for a disconnected desktop to come back, saying so in the log and in `changes`; whether it was gone.
-        Disconnected if it is not back in time."""
+    async def wait(self, changes: list[str]) -> dict | None:
+        """Wait until the desktop is the agent's: for a reconnect (first, so a lost desktop ends the task whoever has
+        control), then while the user has control, rechecking the desktop after. Notes each wait in the log and
+        `changes`; returns the task's end if the desktop is gone."""
+        try:
+            await self.reconnect(changes)
+            if self.control.read().owner == "user":
+                self.log.note(
+                    f"The user has control. Return it on {self.web_url} or run `computer-use return`.",
+                    "userControl",
+                )
+            held = await self.control.wait_for_agent()
+            if held is not None:
+                self.log.note(f"Control returned after {held:.0f}s; re-observing.", "controlReturned", seconds=held)
+                changes.append(user_had_control(held))
+                await self.reconnect(changes)
+        except Disconnected as gone:
+            return await self.stop(f"Stopped: {gone}.", "disconnected", seconds=gone.seconds)
+        return None
+
+    async def reconnect(self, changes: list[str]) -> None:
+        """Wait for a disconnected desktop, noting it in the log and `changes`; raises Disconnected if it isn't back in
+        time."""
         if (await self.executor.computer.status()).connected:
-            return False
+            return
         self.log.note(f"{self.desktop} is disconnected; waiting for it to reconnect.", "disconnected")
-        # Back already between the two looks: gone for no time, but the line the log opened still closes.
+        # None if it came back between the two checks; the reconnect is still logged.
         lost = await self.executor.wait_for_connection() or 0.0
         self.log.note(f"{self.desktop} reconnected after {lost:.0f}s; re-observing.", "reconnected", seconds=lost)
         changes.append(disconnected_for(self.desktop, lost))
-        return True
 
     async def stop(self, summary: str, reason: Stop, **data) -> dict:
-        """End the task, its transcript closed by the runtime's message.
-        The message is the runtime's, not the agent's: the task has no reply."""
+        """End the task with a runtime message, so the task has no reply."""
         self.stopped = reason
         codes: dict[Stop, NoteCode] = {"stuck": "stuck", "disconnected": "gone", "declined": "declined"}
         self.log.note(summary, codes[reason], **data)
         message = AIMessage(content=summary)
-        await self.log.input(message, reason)
+        await self.log.input(message)
         return {"messages": [message], "jump_to": "end"}
 
     async def held(self, request) -> ToolMessage | None:
-        """A step that needs the user's approval runs only once they give it; a refusal is its result, logged in its
-        place like any other."""
         return await self.confirm.check(request)

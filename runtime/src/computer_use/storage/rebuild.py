@@ -1,6 +1,5 @@
-"""`python -m computer_use.storage.rebuild [--user ID]`: erases the runs of an older format and remakes a database
-store's runs and conversations from the events, using the runtime's settings; the files store reads its records each
-time, so it only erases. Stop every runtime writing to the store first."""
+"""`python -m computer_use.storage.rebuild [--user ID]` erases older-format runs and rebuilds a database store's rows
+and conversations from the events (the file store only erases). Stop every runtime writing to the store first."""
 
 import argparse
 import asyncio

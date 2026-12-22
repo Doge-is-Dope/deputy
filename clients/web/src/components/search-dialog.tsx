@@ -25,32 +25,31 @@ import { marked } from "@/lib/search"
 import type { Messages } from "@/locales/zh-Hant"
 import { cn } from "cn"
 
-// Without a query, the loaded recents, this many at a time; with one, the runtime's pages of as many.
+// Without a query, recent conversations show this many at a time. With one, the runtime returns pages of this size.
 const PAGE = 10
 
 /** A command the search offers above the conversations, with its shortcut if it has one. */
 type Action = {
   id: string
   icon: ReactNode
-  label: (messages: Messages) => string // in each language, which a query finds it by
+  label: (messages: Messages) => string // per language; a query matches any of them
   shortcut?: Shortcut
   href?: string
   run: () => void
 }
-/** A command, or a conversation with the snippet around the match in its words, if there. */
+/** A command, or a conversation with the snippet around the match, if any. */
 type Item = Action | SearchHit
 
 type SearchProps = {
   conversations: Conversation[]
-  names: Record<string, string> // each project's name, by its id
+  names: Record<string, string> // by project id
   newShortcut: Shortcut
   onNew: () => void
   onNewProject: () => void
   onOpen: () => void // a conversation was opened
 }
 
-/** ⌘K search for actions, settings and conversations. Commands match any supported language.
- * Arrow keys select a result; Enter opens it. */
+/** ⌘K search for actions, settings and conversations. Commands match any supported language. */
 export function SearchDialog({
   open,
   onOpenChange,
@@ -64,7 +63,7 @@ export function SearchDialog({
   const t = useT()
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      {/* One height whatever it finds, so it does not jump as the list changes; the whole screen on a phone. */}
+      {/* One fixed height whatever it finds, so it doesn't jump as the list changes. Full screen on a phone. */}
       <DialogContent
         finalFocus={finalFocus}
         className="flex h-[min(30rem,calc(100dvh-2rem))] flex-col gap-0 overflow-hidden p-0 max-sm:h-dvh max-sm:max-w-full max-sm:rounded-none sm:max-w-2xl"
@@ -76,7 +75,7 @@ export function SearchDialog({
   )
 }
 
-/** Mounted with each opening, so it opens empty. Choosing a row closes it, then does what the row says. */
+/** Mounted on each opening, so it opens empty. Choosing a row closes the dialog, then runs the row's action. */
 function SearchBody({
   conversations,
   names,
@@ -132,13 +131,13 @@ function SearchBody({
     : conversations
         .slice(0, recent)
         .map((conversation) => ({ conversation, snippet: null }))
-  // The list goes on as its end comes near: the search's next page, or the next of the recents, there already.
+  // The list continues as its end nears: the search's next page, or more of the already loaded recents.
   const next = searching
     ? more
     : recent < conversations.length
       ? () => setRecent((count) => count + PAGE)
       : null
-  // Watched anew as each page's end takes the last one's place, and as the recents grow under the same end.
+  // Observed again when a new page's end replaces the last one, and as the recents grow under the same end.
   const [end, setEnd] = useState<HTMLDivElement | null>(null)
   const goOn = useRef(next)
   useEffect(() => {
@@ -195,7 +194,7 @@ function SearchBody({
 
   return (
     <>
-      {/* 16px on a phone, which zooms in on less. */}
+      {/* 16px on a phone, which zooms in on smaller text. */}
       <input
         autoFocus
         value={query}
@@ -210,16 +209,15 @@ function SearchBody({
         onChange={(event) => {
           setQuery(event.target.value)
           setActive(0)
-          // From its top: scrolled down, a new query's first page would have its end in view and read the next.
+          // Back to the top. Scrolled down, a new query's first page would have its end in view and load the next.
           list.current?.scrollTo({ top: 0 })
         }}
         onKeyDown={onKeyDown}
-        // h-13: its middle level with the close button's, 26px down. Its words on the 16px column, as the rows' are.
+        // h-13 puts its center level with the close button's, 26px down. Its text is on the 16px column, as the rows'.
         className="h-13 shrink-0 border-b bg-transparent pr-14 pl-4 text-base outline-none placeholder:text-muted-foreground md:text-sm"
       />
-      {/* scroll-py matches p, so rows the arrow keys scroll to keep their margin. 8px in, a row (12) is concentric
-          with the dialog's corner (20), and its words (px-2) on the 16px column. On a phone, the whole screen, the
-          results lie on the page's background under the bar, as the settings' pages do. */}
+      {/* scroll-py matches p, so rows scrolled to keep their margin. Inset 8px, a row (radius 12) is concentric with
+          the dialog (20) and its text sits on the 16px column. On a phone results sit on the page's background. */}
       <div
         ref={list}
         id="search-results"
@@ -237,7 +235,7 @@ function SearchBody({
             {items.map((item, at) => {
               const row = {
                 index: first + at,
-                // Those a page brought come in as the sidebar's do.
+                // Rows a new page brought animate in as the sidebar's do.
                 arriving: items === found && at >= items.length - added,
                 current,
                 onHover: setActive,
@@ -269,12 +267,12 @@ function SearchBody({
                         {names[project]}
                       </span>
                     )}
-                    {/* As wide as the language's longest (20 小時前, 20 minutes ago), so a project's name keeps a column. */}
+                    {/* As wide as the language's longest (20 小時前, 20 minutes ago), so project names line up. */}
                     <span className="min-w-14 shrink-0 text-right text-xs text-muted-foreground [&:lang(en)]:min-w-22">
                       {timeAgo(item.conversation.last, now)}
                     </span>
                   </span>
-                  {/* Under the name, past the icon. */}
+                  {/* Under the name, indented past the icon. */}
                   {item.snippet && (
                     <span className="mt-0.5 block truncate pl-7.5 text-sm text-muted-foreground">
                       <Marked text={item.snippet} query={query} />
@@ -285,9 +283,8 @@ function SearchBody({
             })}
           </Section>
         ))}
-        {/* No conversation to list until the answer is in: their section with its rows' places, pulsing, under the
-            commands and settings, which are matched here and listed at once. Only for an answer that is slow to come,
-            counted from the last key (its key), as the sidebar's own placeholder waits: a quick one would flash it. */}
+        {/* Placeholder rows for conversations, under the locally matched commands and settings. Shown only for a slow
+            response, timed from the last key press (keyed by query), since a quick one would flash. */}
         {searching && hits === null && (
           <Section
             key={query}
@@ -303,7 +300,7 @@ function SearchBody({
   )
 }
 
-/** Rows on their way: three of their shapes, pulsing as one, as the sidebar's next page does. */
+/** Placeholder rows: three row shapes pulsing together, like the sidebar's next page. */
 function LoadingRows({ ref }: { ref?: Ref<HTMLDivElement> }) {
   const t = useT()
   return (
@@ -360,7 +357,7 @@ function ActionRow({
         <span className="min-w-0 flex-1 truncate">
           <Marked text={action.label(t)} query={query} />
         </span>
-        {/* No keyboard to press it on a touch screen. Plain words as the times are, ending on their column. */}
+        {/* Hidden on touch screens, which have no keyboard. Plain text like the times, ending on their column. */}
         {action.shortcut && (
           <kbd className="shrink-0 font-sans text-xs text-muted-foreground pointer-coarse:hidden">
             {shortcutLabel(action.shortcut)}
@@ -371,7 +368,7 @@ function ActionRow({
   )
 }
 
-/** One choice in the list: lit while the arrows or the pointer are on it. */
+/** One choice in the list, highlighted while the arrow keys or the pointer are on it. */
 function Row({
   index,
   arriving,
@@ -413,8 +410,7 @@ function Row({
   )
 }
 
-/** Highlights matches and dims surrounding text. Leaves unmatched text unchanged,
- * such as a setting found by its name in another language. */
+/** Highlights matches and dims the rest. Text without a match (a setting found in another language) stays as is. */
 export function Marked({ text, query }: { text: string; query: string }) {
   const pieces = marked(text, query)
   if (!pieces.some((piece) => piece.match)) return text

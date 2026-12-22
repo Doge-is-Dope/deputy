@@ -1,10 +1,11 @@
 import io
 
 import pytest
-from conftest import Interrupted, sse
+from conftest import Dropped, Interrupted, sse
 
 from computer_use_cli import main as cli
-from computer_use_cli.client import ApiError
+from computer_use_cli.client import ApiError, Client
+from computer_use_cli.render import line
 
 START = {"type": "start", "run": "r1", "thread": "r1", "goal": "open start"}
 NOTE = {"type": "note", "text": "Goal: open start\nRun: r1", "code": "goal"}
@@ -13,7 +14,7 @@ ACTION = {"type": "action", "n": 1, "tool": "key", "args": {"text": "win", "need
 
 
 def quiet(api, run: str = "r1", thread: str = "r1", logs: list[dict] | None = None):
-    """The session `run` began has ended: the runtime lists no session in progress, and its conversation's logs."""
+    """Make the session `run` started look ended: nothing in progress, and the conversation's logs listed."""
     api.on("GET", "/api/status", json_body={"running": []})
     api.on("GET", f"/api/conversations/{thread}/runs", json_body=logs or [{"id": run, "session": run}])
 
@@ -22,7 +23,7 @@ def end(stop_reason: str = "replied") -> dict:
     return {"type": "end", "stop_reason": stop_reason, "summary": "Start is open."}
 
 
-# A task the user stopped wakes no turn, so its turn ended before it did: how it ended is in its own log.
+# A task the user stopped wakes no turn, so the turn ended before the task did. The outcome is in the task's own log.
 @pytest.mark.parametrize("computer, code", [("replied", 0), ("step_limit", 2), ("stopped", 2), (None, 2)])
 def test_a_run_goes_to_the_desktop_shows_its_steps_and_says_how_its_task_ended(api, client, capsys, computer, code):
     api.on("POST", "/api/runs", 201, {"id": "r1", "thread": "r1"})
@@ -91,7 +92,7 @@ def test_a_run_uploads_its_files_first_and_names_them_in_the_message(api, client
 @pytest.mark.parametrize("size, uploaded, said", [
     (None, None, "cannot read"),
     (3, (400, {"error": "big.png is over 2048 pixels on its long side"}), "big.png is over 2048 pixels"),
-    (20 * 2**20 + 1, None, "big.png is over 20 MB"),  # said before any of it is sent
+    (20 * 2**20 + 1, None, "big.png is over 20 MB"),  # refused before any of it is sent
 ])
 def test_a_file_that_cannot_go_says_why_and_starts_nothing(api, client, capsys, tmp_path, size, uploaded, said):
     if size:
@@ -225,8 +226,6 @@ def test_a_runtime_that_cannot_be_reached_is_said(capsys):
         def __call__(self, *args):
             raise ApiError(0, None, "cannot reach the runtime at http://127.0.0.1:8000: refused")
 
-    from computer_use_cli.client import Client
-
     assert cli.main(["status"], Client("http://127.0.0.1:8000", send=Unreachable())) == 2
     assert "cannot reach the runtime" in capsys.readouterr().err
 
@@ -243,7 +242,7 @@ def test_a_run_shows_its_tasks_and_later_turns_and_ends_with_the_last_turns_repl
     ))
     api.on("GET", "/api/runs/r3/events", raw=sse((0, {"type": "start", "kind": "turn", "thread": "r1", "goal": ""}),
                                                 (1, end()), ("done", {})))
-    # In progress while its task works; quiet once its last turn has replied.
+    # The session is in progress while its task works, and quiet once its last turn has replied.
     api.on("GET", "/api/status", json_body={"running": [{"run": "r1"}]})
     api.on("GET", "/api/status", json_body={"running": []})
     logs = [{"id": "r1", "session": "r1"}, {"id": "r2", "session": "r1"}]
@@ -259,8 +258,6 @@ def test_a_run_shows_its_tasks_and_later_turns_and_ends_with_the_last_turns_repl
 
 
 def test_a_run_whose_stream_drops_carries_on_from_its_last_step(api, client, capsys):
-    from conftest import Dropped
-
     api.on("POST", "/api/runs", 201, {"id": "r1", "thread": "r1"})
     api.on("GET", "/api/runs/r1/events", stream=lambda: Dropped(sse((0, START), (1, NOTE)), 5))
     api.on("GET", "/api/runs/r1/events", raw=sse((1, NOTE), (2, end()), ("done", {})))
@@ -306,8 +303,6 @@ def test_stop_stops_one_agent_and_says_when_it_is_not_at_work(api, client, capsy
 
 
 def test_the_main_agents_question_is_shown_with_its_recommendation():
-    from computer_use_cli.render import line
-
     args = {"question": "Which one?", "options": [{"label": "A", "reason": "Newer."}, {"label": "B", "reason": "Older."}]}
     shown = line({"type": "action", "agent": "main", "n": 1, "tool": "ask_user", "args": args, "status": "success", "result": ""})
 
@@ -315,8 +310,6 @@ def test_the_main_agents_question_is_shown_with_its_recommendation():
 
 
 def test_a_question_with_several_answers_marks_no_recommendation():
-    from computer_use_cli.render import line
-
     args = {"question": "Which?", "multiple": True, "options": [{"label": "A", "reason": "One."}]}
     shown = line({"type": "action", "agent": "main", "n": 1, "tool": "ask_user", "args": args, "status": "success", "result": ""})
 
@@ -324,20 +317,90 @@ def test_a_question_with_several_answers_marks_no_recommendation():
 
 
 def test_a_computer_is_saved_with_its_secrets_from_stdin_never_from_arguments(api, client, monkeypatch, capsys):
-    api.on("PUT", "/api/desktops/office-pc", json_body={"id": "office-pc", "name": "Office PC"})
+    api.on("PUT", "/api/desktops/office-pc", json_body={"id": "office-pc", "name": "Office PC", "reason": ""})
     monkeypatch.setattr("sys.stdin", io.StringIO("sample-pass\nhttps://user@pc.example.test/abc\n"))
-    assert cli.main(["save-desktop", "office-pc", "--name", "Office PC", "--kind", "rdp", "--address",
+    assert cli.main(["save-desktop", "office-pc", "--name", "Office PC", "--address",
                      "pc.example.test", "--password", "--tools-url"], client) == 0
     sent = api.sent("PUT", "/api/desktops/office-pc")[0]["body"]
     assert (sent["password"], sent["tools_url"]) == ("sample-pass", "https://user@pc.example.test/abc")
+    assert "kind" not in sent and "os" not in sent  # the server keeps them, or for a new id: Windows over RDP
+    assert capsys.readouterr().out == "Saved office-pc: Office PC.\n"
+
+
+def test_a_created_computer_is_renamed_by_its_name_alone(api, client, capsys):
+    api.on("PUT", "/api/desktops/a1b2c3", json_body={"id": "a1b2c3", "name": "Lab", "reason": ""})
+    assert cli.main(["save-desktop", "a1b2c3", "--name", "Lab"], client) == 0
+    assert api.sent("PUT", "/api/desktops/a1b2c3")[0]["body"] == {"name": "Lab"}
+    assert capsys.readouterr().out == "Saved a1b2c3: Lab.\n"
+
+
+def test_a_computer_saved_where_it_cannot_connect_says_why(api, client, capsys):
+    api.on("PUT", "/api/desktops/a1b2c3", json_body={"id": "a1b2c3", "name": "Lab", "reason": "launcher_off"})
+    assert cli.main(["save-desktop", "a1b2c3", "--name", "Lab"], client) == 0
+    assert capsys.readouterr().out == "Saved a1b2c3: Lab. It cannot connect here: launcher_off.\n"
+
+
+def test_a_linux_computer_is_created_here_and_started_when_asked(api, client, capsys):
+    api.on("POST", "/api/desktops", json_body={"id": "a1b2c3", "name": "Curious Otter", "reason": ""})
+    api.on("POST", "/api/desktops/a1b2c3/connect", json_body={"connected": "a1b2c3", "status": {
+        "connected": True, "detail": "connected", "reason": ""}})
+    assert cli.main(["create-desktop", "--connect"], client) == 0
+    assert api.sent("POST", "/api/desktops")[0]["body"] == {"kind": "local"}  # the runtime names it
+    assert capsys.readouterr().out == "Created a1b2c3: Curious Otter.\nConnected a1b2c3.\n"
+
+
+def test_a_computer_that_cannot_be_created_says_why_with_its_code(api, client, capsys):
+    api.on("POST", "/api/desktops", 409, {"error": "no new local computer: each user has at most 2 local computers",
+                                          "reason": "user_limit"})
+    assert cli.main(["create-desktop", "--name", "Lab", "--connect"], client) == 2
+    assert api.sent("POST", "/api/desktops")[0]["body"]["name"] == "Lab"
+    assert capsys.readouterr().err == "no new local computer: each user has at most 2 local computers (user_limit)\n"
+    assert not api.sent("POST", "/api/desktops/a1b2c3/connect")
+
+
+def test_the_saved_computers_show_their_os_kind_and_why_one_cannot_connect(api, client, capsys):
+    api.on("GET", "/api/desktops", json_body={"connected": ["a1b2c3"], "items": [
+        {"id": "a1b2c3", "name": "Linux computer", "kind": "local", "os": "linux", "address": "", "has_password": False,
+         "reason": ""},
+        {"id": "office", "name": "Office", "kind": "rdp", "os": "windows", "address": "pc.example.test",
+         "has_password": True, "reason": ""},
+        {"id": "lab", "name": "Lab", "kind": "local", "os": "linux", "address": "", "has_password": False,
+         "reason": "launcher_off"},
+    ]})
+    assert cli.main(["desktops"], client) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "* a1b2c3: Linux computer (linux local)",
+        "  office: Office (windows rdp pc.example.test, password saved)",
+        "  lab: Lab (linux local) It cannot connect here: launcher_off.",
+        "Connected: a1b2c3",
+    ]
 
 
 @pytest.mark.parametrize("connected, said, code", [
-    (True, "Connected office-pc.", 0), (False, "office-pc did not connect: RDP session: SIGN-IN FAILED", 1),
+    (True, "Connected office-pc.", 0),
+    (False, "office-pc did not connect: RDP session: SIGN-IN FAILED (ERRCONNECT_LOGON_FAILURE) (sign_in_refused)", 1),
 ])
 def test_connecting_says_whether_the_computer_came_up(api, client, capsys, connected, said, code):
     detail = "RDP session: connected" if connected else "RDP session: SIGN-IN FAILED (ERRCONNECT_LOGON_FAILURE)"
-    api.on("POST", "/api/desktops/office-pc/connect",
-           json_body={"connected": "office-pc", "status": {"connected": connected, "detail": detail}})
+    api.on("POST", "/api/desktops/office-pc/connect", json_body={"connected": "office-pc", "status": {
+        "connected": connected, "detail": detail, "reason": "" if connected else "sign_in_refused"}})
     assert cli.main(["connect", "office-pc"], client) == code
     assert said in capsys.readouterr().out
+
+
+def test_a_computer_that_will_not_start_says_why_with_its_code(api, client, capsys):
+    api.on("POST", "/api/desktops/a1b2c3/connect", 503, {"error": "not enough memory to start it",
+                                                         "reason": "host_full"})
+    assert cli.main(["connect", "a1b2c3"], client) == 1
+    assert capsys.readouterr().out == "a1b2c3 did not connect: not enough memory to start it (host_full)\n"
+
+
+def test_a_created_computer_that_will_not_start_says_it_was_created(api, client, capsys):
+    api.on("POST", "/api/desktops", json_body={"id": "a1b2c3", "name": "Curious Otter", "reason": ""})
+    api.on("POST", "/api/desktops/a1b2c3/connect", 503, {"error": "this runtime starts no local computers now",
+                                                         "reason": "launcher_off"})
+    assert cli.main(["create-desktop", "--connect"], client) == 1
+    assert capsys.readouterr().out.splitlines() == [
+        "Created a1b2c3: Curious Otter.",
+        "Created a1b2c3, not started: this runtime starts no local computers now (launcher_off)",
+    ]

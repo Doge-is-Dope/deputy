@@ -39,6 +39,31 @@ describe("deferred Markdown", () => {
     expect(html).not.toContain('src="/api/conversations/abc123/files/logo.svg"')
   })
 
+  it("names a picture whose link escapes its name by the name itself", async () => {
+    const { Markdown } = await import("./markdown-content")
+    const html = renderToStaticMarkup(
+      createElement(Markdown, {
+        text: "![](sandbox:/workspace/abc123/computer/0a1b2c3d/%E5%9C%96%20%5B1%5D.png)",
+      })
+    )
+    expect(html).toContain(
+      'src="/api/conversations/abc123/files/computer/0a1b2c3d/%E5%9C%96%20%5B1%5D.png"'
+    )
+    expect(html).toContain('alt="圖 [1].png"')
+  })
+
+  it("keeps a sent file's escaped name as the caption of its one download link", async () => {
+    const { Markdown } = await import("./markdown-content")
+    const html = renderToStaticMarkup(
+      createElement(Markdown, {
+        text: "- [\\<https\\:evil\\.example\\>](sandbox:/workspace/abc123/computer/0a1b2c3d/%3Chttps%3Aevil.example%3E)",
+      })
+    )
+    expect(html).not.toContain('href="https:evil.example"')
+    expect(html.match(/href=/g)).toHaveLength(1)
+    expect(html).toContain("&lt;https:evil.example&gt;</a>")
+  })
+
   it("downloads workspace links through the API while preserving ordinary links", async () => {
     const { Markdown } = await import("./markdown-content")
     const html = renderToStaticMarkup(
@@ -90,6 +115,118 @@ describe("deferred Markdown", () => {
       rows = now
     }
     expect(rows).toBe(2) // the header and the first row; the last row shows once the reply is whole
+  })
+
+  it("shows a cited source only as its chip while the reply is written, never as raw or underlined text", async () => {
+    const { Markdown } = await import("./markdown-content")
+    const replies = [
+      "看這部 ([youtube.com](https://www.youtube.com/watch?v=a1&utm_source=openai))，然後",
+      '九點開門。 ([example.org](<https://example.org/h> "Hours (official)")) 之後',
+      "見 ([en.wikipedia.org](https://en.wikipedia.org/wiki/Python_(programming_language)?utm_source=openai)) 的說明",
+      "兩處 ([a.com](https://a.com/x), [b.com](https://b.com/y))。",
+    ]
+    for (const text of replies) {
+      let shown = ""
+      let chips = 0
+      for (let end = 1; end <= text.length; end++) {
+        const html = renderToStaticMarkup(
+          createElement(Markdown, { text: text.slice(0, end), streaming: true })
+        )
+        const words = html.replace(/<[^>]*>/g, "")
+        expect(html).not.toContain('data-incomplete="true"')
+        expect(words).not.toMatch(/\]\(|https?:|utm/)
+        const links = html.match(/<a [^>]*>/g) ?? []
+        expect(links.every((link) => link.includes("rounded-full"))).toBe(true)
+        // The words only grow, and a chip once shown stays.
+        expect(words.startsWith(shown)).toBe(true)
+        expect(links.length).toBeGreaterThanOrEqual(chips)
+        shown = words
+        chips = links.length
+      }
+      expect(chips).toBeGreaterThan(0)
+    }
+  })
+
+  it("holds back only a source being written: not formulas, pictures, code or a note mark", async () => {
+    const { Markdown } = await import("./markdown-content")
+    const shown = (text: string) =>
+      renderToStaticMarkup(
+        createElement(Markdown, { text, streaming: true })
+      ).replace(/<[^>]*>/g, "")
+    expect(shown("見註 [1]")).toContain("[1]")
+    expect(shown("用 `arr[0] ([a.com](https://a")).toContain(
+      "([a.com](https://a"
+    )
+    expect(shown("呼叫 print(")).toContain("print(")
+    expect(shown("圖 ![圖表](sandbox:/workspace/a/chart.pn")).not.toBe("圖 !")
+    expect(shown("質能 \\(")).not.toMatch(/\\$/)
+    expect(shown("\\[abc")).not.toMatch(/^\\?$/)
+    expect(shown("他說[重要提醒事項")).toContain("重要提醒事項")
+    expect(
+      renderToStaticMarkup(
+        createElement(Markdown, { text: "到 www.exam", streaming: true })
+      )
+    ).not.toContain("rounded-full")
+    // A trailing table waits for its delimiter row; the note before it stays.
+    expect(shown("見註 [1]\n| a | b |")).toContain("[1]")
+  })
+
+  it("keeps an ordinary link and code as written, and makes chips only of links named by their own site", async () => {
+    const { Markdown } = await import("./markdown-content")
+    const html = (text: string) =>
+      renderToStaticMarkup(createElement(Markdown, { text, streaming: false }))
+    const chips = (text: string) =>
+      (html(text).match(/<a [^>]*rounded-full/g) ?? []).length
+    expect(html("讀[這篇 文章](https://example.org/a)。")).toContain(
+      ">這篇 文章</a>"
+    )
+    expect(
+      html("詳見 ([docs](https://example.org/docs)) 喔").replace(/<[^>]*>/g, "")
+    ).toBe("詳見 (docs) 喔")
+    expect(html("行內 `([a.com](https://a.com/x))` 完")).toContain(
+      "([a.com](https://a.com/x))"
+    )
+    expect(chips("[a.com/pricing](https://a.com/pricing)")).toBe(0)
+    expect(chips("到 www.example.org 看")).toBe(0)
+    expect(chips("([sub.a.com](https://a.com/x))")).toBe(0)
+    const wiki = html(
+      "見 ([en.wikipedia.org](https://en.wikipedia.org/wiki/Python_(programming_language)))"
+    )
+    expect(wiki.replace(/<[^>]*>/g, "")).toBe("見 en.wikipedia.org")
+  })
+
+  it("marks a link to a page the searches found with its site's icon, and leaves other links as they are", async () => {
+    const { Markdown } = await import("./markdown-content")
+    const { FoundSites } = await import("@/components/favicon")
+    const html = renderToStaticMarkup(
+      createElement(
+        FoundSites,
+        { value: new Set(["uptogo.com.tw"]) },
+        createElement(Markdown, {
+          text: "來源：[UpToGo](https://www.uptogo.com.tw/a)；[別處](https://other.example/b)",
+          streaming: false,
+        })
+      )
+    )
+    const [found, other] = html.match(/<a [^>]*>/g) ?? []
+    expect(found).toContain("text-muted-foreground")
+    expect(html).toMatch(/faviconV2[^"]*uptogo/)
+    expect(other).toContain("underline")
+  })
+
+  it("asks for a site's icon only if the conversation's searches found it", async () => {
+    const { Markdown } = await import("./markdown-content")
+    const { FoundSites } = await import("@/components/favicon")
+    const text = "([a.com](https://a.com/x)) ([evil.com](https://evil.com/))"
+    const html = renderToStaticMarkup(
+      createElement(
+        FoundSites,
+        { value: new Set(["a.com"]) },
+        createElement(Markdown, { text, streaming: false })
+      )
+    )
+    expect(html.match(/faviconV2[^"]*/g)?.join(" ")).toContain("a.com")
+    expect(html).not.toMatch(/faviconV2[^"]*evil/)
   })
 
   it("shares a pending preload and renders the latest streaming props once ready", async () => {

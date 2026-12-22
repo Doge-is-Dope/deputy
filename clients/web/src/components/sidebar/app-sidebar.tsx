@@ -57,8 +57,9 @@ import {
   type Project,
   type Status,
 } from "@/lib/api"
-import { nameOf } from "@/lib/conversations"
+import { nameOf, placesOf, STARRED, type Place } from "@/lib/conversations"
 import { useT } from "@/lib/i18n"
+import { iconMotion } from "@/lib/motion"
 import { openSettings } from "@/lib/settings"
 import { useSession } from "@/lib/session"
 import {
@@ -84,7 +85,11 @@ import {
   CreateProjectDialog,
   DeleteProjectDialog,
 } from "@/components/sidebar/project-dialogs"
-import { RecentsGroup, SectionLabel } from "@/components/sidebar/sections"
+import {
+  RecentsGroup,
+  SectionLabel,
+  StarredGroup,
+} from "@/components/sidebar/sections"
 import {
   alongList,
   byPointer,
@@ -101,8 +106,7 @@ import { useStoredNames } from "@/hooks/use-stored-names"
 import { useStoredWidth } from "@/hooks/use-stored-width"
 import { useSidebarLists } from "@/components/sidebar/use-sidebar-lists"
 
-// 設定 opens with ⌘ , (Ctrl , off a Mac), as in most apps; 新對話 with ⇧ ⌘ O: ⌘ N is the
-// browser's, for a new window. 搜尋 with ⌘ K.
+// 設定 is ⌘ , (Ctrl , off a Mac), as in most apps. 新對話 is ⇧ ⌘ O, since ⌘ N opens a browser window. 搜尋 is ⌘ K.
 const SETTINGS_SHORTCUT: Shortcut = { key: "," }
 const NEW_SHORTCUT: Shortcut = { key: "o", shift: true }
 const SEARCH_SHORTCUT: Shortcut = { key: "k" }
@@ -131,9 +135,8 @@ function ShortcutItem({
           ),
         }}
         aria-keyshortcuts={shortcutAria(shortcut)}
-        // In the closed rail a 32px square under the trigger's middle, so closing the sidebar moves no icon: the margin
-        // and padding change together. At once, not animated: closing, the words go in the first frame; opening, the
-        // sidebar's moving edge alone uncovers them.
+        // In the closed rail, a 32px square under the toggle, so closing moves no icon. Not animated: closing drops the
+        // labels in the first frame, and opening's moving edge uncovers them.
         className="pl-row-icon group-data-[collapsible=icon]:ml-1 group-data-[collapsible=icon]:size-8! group-data-[collapsible=icon]:p-1.5!"
         {...props}
       >
@@ -150,8 +153,7 @@ function ShortcutItem({
   )
 }
 
-/** Opens the settings, named with its key when pointed at. 32 square, the gear's middle on the icons' above in the
-    rail and the button flush with the row's end beside the name. */
+/** A 32px square, lined up with the rail's icons, and with the rows' trailing buttons when open. */
 function SettingsButton({
   className,
   children,
@@ -169,6 +171,7 @@ function SettingsButton({
             aria-label={t.settings.title}
             aria-keyshortcuts={shortcutAria(SETTINGS_SHORTCUT)}
             onClick={() => openSettings()}
+            {...iconMotion}
             className={cn(
               "grid size-8 shrink-0 place-items-center rounded-md outline-none hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring pointer-coarse:size-10 [&>svg]:col-start-1 [&>svg]:row-start-1",
               className
@@ -186,33 +189,30 @@ function SettingsButton({
   )
 }
 
-/** The sidebar's edits to a conversation, for its menu in the page's header: the same as its row's menu, so the row
- * folds and moves as it does from there. */
+/** The sidebar's edits for the header's menu, so the row folds and moves as it does from its own menu. */
 export type ConversationEdits = {
   projects: Pick<Project, "id" | "name">[] // move targets, in the sidebar's order
   remove: (conversation: Conversation) => void
   move: (conversation: Conversation, project: string | null) => void
-  bringIn: (conversation: Conversation) => void // into a new project, named in its dialog
+  star: (conversation: Conversation, starred: boolean) => void
+  bringIn: (conversation: Conversation) => void // into a new project named in the dialog
 }
 
-// The widths the sidebar can be dragged to.
 const SIDEBAR_MIN = 200
 const SIDEBAR_MAX = 480
 
-/** The sidebar and the strip on its edge that resizes it. The width is held here, so a drag renders this frame and
- * not the lists inside it, which come in as the same element. */
+/** The width lives here, so a resize re-renders only this frame, not the lists inside (passed in as one element). */
 function ResizableSidebar({
   finalFocus,
   children,
 }: Pick<ComponentProps<typeof Sidebar>, "finalFocus" | "children">) {
   const t = useT()
-  // Dragged wider or narrower; this browser remembers it.
   const [width, setWidth] = useStoredWidth("sidebar-width", 256)
   const { isMobile, state, setOpen } = useSidebar()
   return (
     <Sidebar finalFocus={finalFocus} width={width}>
       {children}
-      {/* Also on the closed rail, so a drag that snapped it shut can open it again, and one from there opens it. */}
+      {/* Also on the closed rail, so a drag can reopen a sidebar it snapped shut. */}
       {!isMobile && (
         <ResizeHandle
           from="left"
@@ -242,6 +242,7 @@ export function AppSidebar({
   onDelete,
   onRename,
   onMove,
+  onStar,
   projects: made,
   onCreateProject,
   onRenameProject,
@@ -249,17 +250,17 @@ export function AppSidebar({
   composer,
   edits,
 }: {
-  edits: Ref<ConversationEdits> // its edits, for the header's menu
+  edits: Ref<ConversationEdits>
   composer: RefObject<HTMLTextAreaElement | null> // where 新對話 puts the caret
   conversations: Conversation[] | null
-  conversationsFailed: boolean // the list could not be loaded; it loads on its own once the runtime is back
-  lists: Lists // their pages: whether a list has more, and loading them
+  conversationsFailed: boolean // it reloads once the runtime is back
+  lists: Lists
   status: Status | null
   offline: boolean
   openConversation: string | null
   selectedProject: string | null // the project whose home is open
-  isNew: (conversation: string, ended: number | null) => boolean // its latest run's end is news to the user
-  // Deletes one conversation, or a project with all of its (`project`): true once done.
+  isNew: (conversation: string, ended: number | null) => boolean // its latest run ended since the user last saw it
+  // Deletes a conversation, or a project with all its conversations; true once done.
   onDelete: (
     conversations: string[],
     project: string | null
@@ -272,27 +273,27 @@ export function AppSidebar({
     conversation: string,
     project: string | null
   ) => Promise<{ project: string | null } | null>
-  projects: Project[] | null // the viewer's, empty ones too
+  onStar: (conversation: string, starred: boolean) => Promise<boolean> // true once done
+  projects: Project[] | null // empty ones too
   onCreateProject: (name: string) => Promise<Project | null>
   onRenameProject: (project: string, name: string) => Promise<Project | null>
   onDeleteProject: (project: string) => Promise<unknown>
 }) {
   const t = useT()
   const { user } = useSession()
-  // Not the sidebar's open state: opening and closing it on a desktop then renders none of the lists.
+  // Not the sidebar's open state, so opening and closing it on desktop re-renders none of the lists.
   const { isMobile, setOpenMobile } = useSidebarSheet()
   const [searchOpen, setSearchOpen] = useState(false)
-  const searchedNew = useRef(false) // 新對話 chosen in the search, which hands the focus to the composer as it closes
-  // Where the keyboard was when the search opened, which gets it back: ⌘K has no button to give it back to.
+  const searchedNew = useRef(false) // 新對話 picked in search: focus the composer as the search closes
+  // ⌘K has no button to return focus to.
   const searchedFrom = useRef<HTMLElement | null>(null)
   const noteFocus = () => {
     const active = document.activeElement
     if (active instanceof HTMLElement && !active.closest("[role=dialog]"))
       searchedFrom.current = active
   }
-  // 新對話 puts the caret in the composer, also on the page it is already on (where the
-  // composer is not mounted anew to focus itself). On a phone the sheet hands the focus to it as it closes, rather than
-  // back to its toggle.
+  // 新對話 focuses the composer even when its page is already open (it isn't remounted). On a phone the closing
+  // sheet gives focus to the composer instead of its toggle.
   const choseNew = useRef(false)
   const onNew = () => {
     if (!isMobile) return composer.current?.focus()
@@ -304,8 +305,8 @@ export function AppSidebar({
     choseNew.current = false
     return chose ? (composer.current ?? true) : true
   }
-  // The lists as the viewer sees them, and the edits to them.
   const {
+    starred,
     projects,
     names,
     recents,
@@ -317,6 +318,7 @@ export function AppSidebar({
     remove,
     deleteProject,
     move,
+    star,
     createProject,
     renameProject,
   } = useSidebarLists({
@@ -325,58 +327,53 @@ export function AppSidebar({
     selectedProject,
     onDelete,
     onMove,
+    onStar,
     onCreateProject,
     onRenameProject,
     onDeleteProject,
   })
-  // The project being dragged, until it has landed (DROP) and the lists have unfolded after it (FOLD), dropped or
-  // not: what the overlay carries meanwhile, and which lists open at once (ProjectGroup). The drop's own end is not
-  // told when it has nothing to animate, so its time is waited for instead; and clearing this renders the whole
-  // sidebar again, which stalls the lists' unfolding for a frame or two if it comes while they move.
+  // Kept until DROP and FOLD finish; dnd-kit doesn't report a drop's end when nothing moves, so we wait it out.
+  // Clearing it mid-unfold re-renders the sidebar and drops frames.
   const [dragged, setDragged] = useState<string | null>(null)
-  // While it is dragged, until it is dropped: shut meanwhile (ProjectGroup), and no row under the pointer lit.
+  // True from pick-up to drop: projects stay shut (ProjectGroup) and no row lights up under the pointer.
   const [sorting, setSorting] = useState(false)
-  const landing = useRef(0) // the wait for the last project to land, which the next drag of a project ends
+  const landing = useRef(0) // timer for the last drop to settle; the next project drag cancels it
   const land = () => {
     landing.current = window.setTimeout(
       () => setDragged(null),
       DROP.duration + FOLD_DURATION
     )
   }
-  // The conversation being carried onto a project or out to the recents, until it is dropped.
   const [carried, setCarried] = useState<Conversation | null>(null)
-  // Whether what is under it would take it: its chip is faint otherwise, and a release there, or Escape, puts the
-  // chip back on its row (DROP). Kept past the drop, which reads it as the chip goes.
+  // Whether the pointer is over a drop target. If not, the chip is faint and a drop or Escape sends it home (HOME).
+  // Kept past the drop, which reads it while the chip animates.
   const [aimed, setAimed] = useState(false)
-  // The page marked while anything is dragged, for the system's closed hand over all of it (index.css).
+  // Shows the grabbing cursor everywhere while dragging (index.css).
   const grab = (dragging: boolean) =>
     document.documentElement.toggleAttribute("data-dragging", dragging)
   const sensors = useSensors(
-    // A click opens or shuts a project, or opens a conversation; a press that moves drags it. On a touch screen, a
-    // press held still, so a swipe still scrolls the list.
+    // A press that moves drags. On touch screens a drag needs a held press, so a swipe still scrolls.
     useSensor(MouseSensor, { activationConstraint: { distance: 4 } }),
     useSensor(TouchSensor, {
       activationConstraint: { delay: 250, tolerance: 5 },
     })
   )
-  // The sections the viewer folded away: "projects", "recents".
   const [folded, setFolded] = useStoredNames("folded-sections")
   const [creating, setCreating] = useState(false)
-  // The conversation dropped on the new project row, for the project being named to take in.
+  // Dropped on the new-project row; moves in once the project is named.
   const [bringing, setBringing] = useState<Conversation | null>(null)
-  const opensMade = useRef(false) // a project made and opened, whose composer takes the focus as the dialog closes
-  // New project in a conversation's menu: the project being named takes it in.
+  const opensMade = useRef(false) // a project was created and opened: focus its composer as the dialog closes
   const bringIn = (conversation: Conversation) => {
     setBringing(conversation)
     setCreating(true)
   }
-  // The project whose deletion is asked about, with its conversations; kept while the dialog closes, so its words stay.
+  // Kept while the delete dialog closes, so its text stays.
   const [condemned, setCondemned] = useState<[string, Conversation[]] | null>(
     null
   )
   const [asking, setAsking] = useState(false)
   const list = useRef<HTMLDivElement>(null)
-  const [starting, setStarting] = useState(true) // the placeholder's delayed entrance still has its time to run
+  const [starting, setStarting] = useState(true) // still within the placeholder's entrance delay
   useEffect(() => {
     const timer = window.setTimeout(() => setStarting(false), 500)
     return () => window.clearTimeout(timer)
@@ -394,7 +391,7 @@ export function AppSidebar({
       } else if (isShortcut(event, NEW_SHORTCUT)) {
         event.preventDefault()
         openRun(null)
-        // As 新對話 does: also on the page it is already on.
+        // As 新對話 does, even when that page is already open.
         composer.current?.focus()
       }
     }
@@ -403,14 +400,11 @@ export function AppSidebar({
   }, [composer])
 
   const waiting = waitingSession(status)
-  // None left once those being deleted have folded shut: the new project row is there meanwhile, so the list folds
-  // straight to it.
+  // No projects once the deleted ones fold shut; the new-project row shows meanwhile.
   const none = projects.length === closing.length
-  // With none (once the list is in), the section does not fold: one folded before opens, so the next project made is
-  // in view.
+  // Unfolded when empty, so the next project created is in view.
   if (conversations !== null && none && folded.includes("projects"))
     setFolded("projects", false)
-  // A project's conversations whose latest run ended since the user saw them, the open one aside.
   const unreadOf = (items: Conversation[]) =>
     items.filter(
       (conversation) =>
@@ -418,7 +412,6 @@ export function AppSidebar({
         isNew(conversation.id, conversation.latest.ended)
     )
   const ids = useMemo(() => projects.map(([project]) => project), [projects])
-  // Every project, for a conversation's menu to move it to.
   const choices = useMemo(
     () => ids.map((id) => ({ id, name: names[id] ?? "" })),
     [ids, names]
@@ -427,22 +420,28 @@ export function AppSidebar({
     projects: choices,
     remove,
     move,
+    star,
     bringIn,
   }))
   const isRunning = (conversation: Conversation) =>
     runningOf(status, { thread: conversation.id }) !== null
   const isWaiting = (conversation: Conversation) =>
     conversation.id === waiting?.thread
-  const row = (conversation: Conversation, inset = false) => (
+  // The copy left behind closes up while the new place opens. One listed in both places (starred) stays put.
+  const movingIn = (conversation: Conversation, place: Place) =>
+    left.some(
+      (each) => each.id === conversation.id && !placesOf(each).includes(place)
+    )
+  const row = (conversation: Conversation, place: Place) => (
     <ConversationItem
       key={conversation.id}
       conversation={conversation}
-      inset={inset}
-      // The copy left behind closes up; the conversation itself opens where it went, as one coming into the page does.
+      inset={place !== STARRED && place !== null}
+      apart={place === STARRED}
       moving={
         left.includes(conversation)
           ? "out"
-          : left.some((each) => each.id === conversation.id)
+          : movingIn(conversation, place)
             ? "in"
             : undefined
       }
@@ -455,16 +454,16 @@ export function AppSidebar({
       onDelete={remove}
       onRename={onRename}
       onMove={move}
+      onStar={star}
       onNewProject={bringIn}
     />
   )
 
-  // In place of the list: why there is none. With none yet, the sidebar says nothing.
   const notice =
     conversations === null && conversationsFailed && t.sidebar.loadFailed
 
   return (
-    // Around both lists: a project is dragged along its own, a conversation onto a project or out to the recents.
+    // One drag context: projects reorder within their list, conversations move between lists.
     <DndContext
       sensors={sensors}
       collisionDetection={collision}
@@ -489,7 +488,7 @@ export function AppSidebar({
           )
       }}
       onDragCancel={() => {
-        // Escape leaves the keyboard's focus ring on the row the press focused.
+        // Otherwise Escape leaves a focus ring on the row the press focused.
         if (document.activeElement instanceof HTMLElement)
           document.activeElement.blur()
         grab(false)
@@ -505,8 +504,7 @@ export function AppSidebar({
         if (conversation) {
           if (over?.id === NEW_PROJECT) {
             setBringing(conversation)
-            // Once dnd-kit has stopped clearing text selections, 50 ms after a drop (its pointer sensor's detach): it
-            // would clear the caret the dialog puts in the name field, leaving the field focused with none showing.
+            // dnd-kit clears text selections until 50 ms after a drop, which would take the name field's caret.
             setTimeout(() => setCreating(true), 50)
           } else if (over)
             void move(
@@ -526,19 +524,17 @@ export function AppSidebar({
         )
       }}
     >
-      {/* Closed, it narrows to a rail of its toggle, 新對話 and 搜尋, with the account's circle at its foot, each named
-          on hover. Open or closed, they stay in one column, their 20px icons centred 28px from the left edge. */}
+      {/* Open or closed, the rail's 20px icons stay centred 28px from the left edge. */}
       <ResizableSidebar finalFocus={sheetFocus}>
-        {/* The toggle sits on the page card's header line: 36px, its middle level with the header's buttons. In the
-            closed rail it is a 32px square like the commands under it, so their tooltips and hover marks
-            line up; the margins keep its icon, and the rows under it, where they were. New and search above the list,
-            which fades at an edge with more beyond it. */}
+        {/* The toggle lines up with the page header's buttons (36px). In the closed rail it's a 32px square like the
+            commands below; the margins keep the icons in place. */}
         <SidebarHeader className="relative pt-1 pb-2 md:pt-3.5">
           <SidebarTrigger className="m-0.5 size-9 transition-[width,height,margin] duration-300 ease-(--ease-drawer) group-data-[collapsible=icon]:my-1 group-data-[collapsible=icon]:ml-1 group-data-[collapsible=icon]:size-8 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground dark:hover:bg-sidebar-accent" />
           <SidebarMenu>
             <ShortcutItem
               icon={<ComposeIcon />}
               label={t.sidebar.new}
+              {...iconMotion}
               shortcut={NEW_SHORTCUT}
               isActive={!openConversation && !selectedProject}
               render={<a href={runHref(null)} />}
@@ -547,6 +543,7 @@ export function AppSidebar({
             <ShortcutItem
               icon={<SearchIcon />}
               label={t.sidebar.search}
+              {...iconMotion}
               shortcut={SEARCH_SHORTCUT}
               onClick={() => {
                 noteFocus()
@@ -557,10 +554,8 @@ export function AppSidebar({
         </SidebarHeader>
 
         <SidebarContent
-          // While a conversation is carried, no row under the pointer lights or shows its buttons as hovered: only the
-          // place it would go into does. Nor while a project is: the others making room light up as it passes over
-          // them otherwise. The drag itself does not need them: dnd-kit's sensors listen on the document, and where
-          // the row would land comes from the rows' rectangles, not from what is under the pointer.
+          // No row hover while dragging, so only the drop target lights up. dnd-kit listens on the document, so the
+          // drag needs no pointer events here.
           className={cn(
             "scroll-fade overflow-x-hidden pt-2 group-data-[collapsible=icon]:*:hidden",
             (carried || sorting) && "pointer-events-none"
@@ -569,18 +564,15 @@ export function AppSidebar({
         >
           <div className="flex flex-1 flex-col gap-4">
             {notice && (
-              // Alone in the list's space, so in the middle of it. As wide as the open sidebar, so while it opens the
-              // edge uncovers the notice where it ends up, as it does the labels, instead of wrapping it anew each frame. The
-              // list is a pixel narrower, for the sidebar's border, and clips that pixel rather than scrolling sideways.
+              // As wide as the open sidebar, so opening uncovers the text instead of re-wrapping it every frame. The
+              // list is 1px narrower (the border) and clips that pixel.
               <p className="m-auto w-(--sidebar-width) shrink-0 px-4 py-2 text-center text-xs text-balance text-muted-foreground">
                 {notice}
               </p>
             )}
             {conversations === null && !conversationsFailed && (
-              // Delayed as the page starts to avoid flashing on fast loads; opened after that, there at once. Laid out as
-              // the list is once in: Projects with a row, then Recents down to the bottom, cut off there as a long list
-              // is. No height of its own (h-0), so its rows do not stretch the list and leave the sidebar something to
-              // scroll.
+              // Loading placeholder, delayed on page start so fast loads don't flash it. h-0 so its rows don't stretch
+              // the list and make the sidebar scroll.
               <div
                 aria-hidden
                 className={cn(
@@ -591,7 +583,7 @@ export function AppSidebar({
               >
                 {[
                   { rows: 1, icon: true },
-                  // A row and its gap are 34px: as many as the window is tall.
+                  // A row plus its gap is 34px: enough rows to fill the window.
                   { rows: Math.ceil(window.innerHeight / 34), icon: false },
                 ].map(({ rows, icon }, group) => (
                   <SidebarGroup
@@ -618,14 +610,30 @@ export function AppSidebar({
                 ))}
               </div>
             )}
-            {/* The projects above the rest, each shut unless the viewer opened it: an eval's runs out of the way of
-              the user's own conversations. A new one is made from the heading's button, shown while the heading is
-              hovered; with none yet, from a row in their place. */}
+            {/* Starred first, from any project. */}
+            {starred.length > 0 && (
+              <StarredGroup
+                open={!folded.includes("starred")}
+                onOpen={(open) => setFolded("starred", !open)}
+                moving={
+                  starred.every((conversation) => left.includes(conversation))
+                    ? "out"
+                    : starred.every((conversation) =>
+                          movingIn(conversation, STARRED)
+                        )
+                      ? "in"
+                      : undefined
+                }
+              >
+                {starred.map((conversation) => row(conversation, STARRED))}
+              </StarredGroup>
+            )}
+            {/* Projects stay shut unless opened, which keeps eval runs out of the way. */}
             {conversations !== null && (
               <SidebarGroup className="py-0">
-                {/* The heading and its button the hover group: hovering a project shows its own buttons, not this. */}
+                {/* Its own hover group, so hovering a project doesn't show this button. */}
                 <div className="group/heading relative">
-                  {/* With none yet, nothing to fold away: the row to make one stays. */}
+                  {/* With no projects there's nothing to fold: the new-project row stays. */}
                   <SectionLabel
                     label={t.sidebar.projects}
                     open={!folded.includes("projects")}
@@ -637,9 +645,9 @@ export function AppSidebar({
                     <SidebarGroupAction
                       aria-label={t.sidebar.newProject}
                       onClick={() => setCreating(true)}
-                      className="top-0 right-row-end size-8 text-muted-foreground group-hover/heading:opacity-100 focus-visible:opacity-100 [&>svg]:size-4 [@media(hover:hover)]:opacity-0"
+                      className="top-1 right-row-end size-6 rounded-xs text-muted-foreground group-hover/heading:opacity-100 focus-visible:opacity-100 pointer-coarse:top-0 pointer-coarse:size-8 [&>svg]:size-4 [@media(hover:hover)]:opacity-0"
                     >
-                      {/* Its class for the 16px line (index.css); the size is the button's. */}
+                      {/* size-4 picks the 16px stroke (index.css); the button sets the size. */}
                       <FolderPlusIcon className="size-4" />
                     </SidebarGroupAction>
                   )}
@@ -673,7 +681,7 @@ export function AppSidebar({
                             )}
                             onRename={(name) => renameProject(project, name)}
                             onDelete={() => {
-                              // Nothing to ask about an empty project: it goes at once.
+                              // An empty project is deleted without asking.
                               if (items.length === 0 && lists.loaded(project))
                                 return void deleteProject(project, items)
                               setCondemned([project, items])
@@ -683,7 +691,7 @@ export function AppSidebar({
                             lists={lists}
                           >
                             {items.map((conversation) =>
-                              row(conversation, true)
+                              row(conversation, project)
                             )}
                           </ProjectGroup>
                         ))}
@@ -699,7 +707,7 @@ export function AppSidebar({
                 </Collapsible>
               </SidebarGroup>
             )}
-            {/* Also while a conversation is carried out of a project with none left here, to be dropped on. */}
+            {/* Also while a project conversation is dragged and the recents are empty, as a drop target. */}
             {(recents.length > 0 ||
               (carried !== null && carried.project !== null)) && (
               <RecentsGroup
@@ -708,18 +716,17 @@ export function AppSidebar({
                 lists={lists}
                 scroller={list}
               >
-                {recents.map((conversation) => row(conversation))}
+                {recents.map((conversation) => row(conversation, null))}
               </RecentsGroup>
             )}
           </div>
         </SidebarContent>
 
-        {/* Who is signed in, and the settings beside them, where signing out is too. */}
+        {/* Who is signed in, beside the settings (where signing out is). */}
         <SidebarFooter className="relative overflow-hidden">
           <SidebarMenu>
             <SidebarMenuItem>
-              {/* The circle a size up from the icons above, its middle on theirs and the name where their words begin.
-                  As wide as the open sidebar's row while it opens, so its moving edge uncovers the gear where it ends. */}
+              {/* As wide as the open row, so opening uncovers the gear in place. */}
               <div className="flex items-center md:w-[calc(var(--sidebar-width)-var(--spacing)*4)]">
                 <div className="flex h-8 min-w-0 flex-1 items-center gap-2 pl-2 text-sm group-data-[collapsible=icon]:hidden pointer-coarse:h-10">
                   {user && (
@@ -729,11 +736,10 @@ export function AppSidebar({
                     </>
                   )}
                 </div>
-                <SettingsButton className="mr-row-end group-data-[collapsible=icon]:hidden pointer-coarse:mr-0">
+                <SettingsButton className="mr-row-end size-6 rounded-xs group-data-[collapsible=icon]:hidden pointer-coarse:mr-0 pointer-coarse:size-10 pointer-coarse:rounded-md">
                   <GearIcon className="size-5" />
                 </SettingsButton>
-                {/* The rail's own, its circle where the one above was, so closing and opening the sidebar swap nothing
-                    that shows. Pointed at or focused, the circle blurs and shrinks away while the gear grows in. */}
+                {/* The rail's button keeps the avatar in place, so closing swaps nothing visible. */}
                 <SettingsButton className="group/settings ml-1 hidden group-data-[collapsible=icon]:grid [&>svg]:transition-[opacity,scale,filter] [&>svg]:duration-200 [&>svg]:ease-(--ease-out) motion-reduce:[&>svg]:transition-none">
                   {user && (
                     <UserAvatar
@@ -754,7 +760,7 @@ export function AppSidebar({
           </SidebarMenu>
         </SidebarFooter>
       </ResizableSidebar>
-      {/* Outside it too, so ⌘K opens it from anywhere. 新對話 in it puts the caret in the composer, as 新對話 here does. */}
+      {/* Outside the sidebar too, so ⌘K works anywhere. */}
       <SearchDialog
         open={searchOpen}
         onOpenChange={setSearchOpen}
@@ -773,16 +779,15 @@ export function AppSidebar({
           searchedNew.current = false
           const from = searchedFrom.current
           if (!chose && from?.isConnected && from !== document.body) return from
-          // Nowhere to go back to: the composer, but not on a phone, where that would raise the keyboard.
+          // No element to return to: focus the composer, except on a phone, where that would raise the keyboard.
           return chose || !isMobile ? (composer.current ?? true) : true
         }}
       />
-      {/* Outside the sidebar, which on a phone is a sheet that is gone while closed, so ⌘, opens it from anywhere. */}
+      {/* Outside the sidebar, which on a phone is a sheet that unmounts when closed, so ⌘, works anywhere. */}
       <SettingsDialog status={status} offline={offline} />
-      {/* A project's rules, from its menu or a line in the conversation; outside the sheet, as the settings are. */}
+      {/* Outside the sheet, like the settings. */}
       <ProjectMemoryDialog names={names} />
-      {/* Outside it too: in its sheet on a phone they would be dialogs within a dialog, which draw no backdrop of their
-          own and leave a press outside them to the sheet. */}
+      {/* Outside the sheet too: nested in it on a phone, they'd have no backdrop and presses would reach the sheet. */}
       <CreateProjectDialog
         open={creating}
         onOpenChange={(open) => {
@@ -790,7 +795,7 @@ export function AppSidebar({
           if (!open) setBringing(null)
         }}
         onCreate={async (name) => {
-          // Made for a conversation dropped on the new project row: it goes in, and the page stays as it is.
+          // Created for a conversation dropped on the new-project row: move it in and stay on the current page.
           const brought = bringing
           opensMade.current = brought === null
           const project = await createProject(name)
@@ -799,8 +804,7 @@ export function AppSidebar({
           openProject(project)
           if (isMobile) setOpenMobile(false)
         }}
-        // Into the new project's composer, to write its first conversation, rather than back to the button that
-        // opened it, ringed if that was from the keyboard.
+        // The new project's composer, not the opening button (which would show a focus ring after keyboard use).
         finalFocus={() => {
           const opened = opensMade.current
           opensMade.current = false
@@ -817,12 +821,9 @@ export function AppSidebar({
             void deleteProject(...condemned, lists.loaded(condemned[0]))
         }}
       />
-      {/* Over the page, so neither the sidebar nor a list's fold clips it; as tall as its row, not the project, and a
-          conversation's chip as wide as its name. A project settles into its place, and a conversation's chip back onto
-          its row where nothing took it (HOME); taken, the chip goes at once, as its row leaves its list (dragged is only a
-          project's, held until it has landed). The pointer
-          passes through it: released on it, outside the phone's sidebar sheet, the drag's click would count as a
-          press outside the sheet, and the next click anywhere would close it. */}
+      {/* Portaled so no folding list clips it. A chip nothing took goes home (HOME); a taken one vanishes. It ignores
+          the pointer: on a phone, releasing on it would count as a press outside the sheet, and the next click would
+          close it. */}
       {createPortal(
         <DragOverlay
           className="pointer-events-none"

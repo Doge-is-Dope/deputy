@@ -1,4 +1,4 @@
-"""No sign-in: anyone who reaches the runtime by this machine's own name is its local user. serve.py serves this way
+"""No sign-in. Anyone who reaches the runtime by this machine's own name is the local user. serve.py allows this
 only on the loopback address, unless CU_AUTH=none is set explicitly."""
 
 import ipaddress
@@ -25,8 +25,7 @@ def loopback(host: str) -> bool:
 
 
 def named_here(host: str) -> bool:
-    """Whether a request's Host header names this machine. A page elsewhere whose name was pointed at this machine
-    (DNS rebinding) sends its own name, and with no sign-in nothing else tells it apart."""
+    """Whether the Host header names this machine: with no sign-in, only this tells a DNS-rebinding page apart."""
     try:
         return loopback(urlsplit(f"//{host}").hostname or "")
     except ValueError:  # e.g. "[::1" with no "]"

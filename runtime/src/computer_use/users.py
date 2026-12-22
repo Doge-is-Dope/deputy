@@ -2,9 +2,8 @@
 
 import re
 
-# The user when nobody signed in (auth.LOCAL).
-LOCAL_USER = "local"
-# A user id as auth makes it ("local" or 32 hex characters); stores key by it.
+LOCAL_USER = "local"  # when nobody signed in (auth.LOCAL)
+# As auth makes it: "local" or 32 hex characters.
 _USER_ID = re.compile(r"[0-9a-z]{1,64}")
 
 

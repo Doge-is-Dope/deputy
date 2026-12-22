@@ -15,14 +15,12 @@ function resizing(on: boolean) {
 }
 
 /**
- * A strip on a panel's edge that resizes it: drag it, or focus it and press the arrow keys (Shift for bigger
- * steps). `from` is the window side the panel is anchored to, so the width follows the pointer from there.
- * The panel's edge is already drawn (a border, the page card's), so under the pointer it lights only the middle of
- * it: four fifths of the edge, a 1px stroke in the theme's accent that tapers and fades toward both ends. It starts
- * at the strip's middle, the panel's edge, so it lies on the edge's own 1px line.
+ * A strip on a panel's edge that resizes it by dragging or arrow keys (Shift for bigger steps). `from` is the window
+ * side the panel is anchored to. On hover it lights the middle four fifths of the edge's own 1px line in the accent,
+ * tapering and fading toward both ends.
  *
- * With `onCollapsed`, a panel that can close snaps shut once the pointer is past half its minimum width, and opens
- * again if the pointer comes back out in the same drag; released shut, it opens at the width it had before.
+ * With `onCollapsed`, the panel snaps shut once the pointer passes half its minimum width, and reopens if it comes
+ * back in the same drag. Released while shut, it later reopens at its earlier width.
  */
 export function ResizeHandle({
   from,
@@ -47,15 +45,14 @@ export function ResizeHandle({
 }) {
   const clamp = (value: number) =>
     Math.min(max, Math.max(min, Math.round(value)))
-  // The width as the drag began, which a panel snapped shut opens at again.
+  // The width when the drag began, which a panel snapped shut reopens at.
   const start = useRef(0)
-  // How far the edge is from the pointer, kept through the drag: the edge stays under it wherever the strip was
-  // pressed, and the panel's far side need not be the window's (the page card's sits in from it).
+  // The edge's distance from the pointer, kept through the drag, so the edge stays under the pointer wherever the
+  // strip was pressed. The panel's far side need not be the window's edge (the page card sits inset from it).
   const grab = useRef(0)
   const reach = (event: PointerEvent<HTMLDivElement>) =>
     from === "left" ? event.clientX : window.innerWidth - event.clientX
-  // Until when the panel's own snap, shut or open, is still moving: the width follows the pointer with its
-  // transition meanwhile, rather than cutting it short.
+  // When the snap stops moving. Until then the width follows the pointer with the transition, not cutting it short.
   const settling = useRef(0)
 
   function onPointerDown(event: PointerEvent<HTMLDivElement>) {
@@ -110,7 +107,7 @@ export function ResizeHandle({
       aria-valuenow={width}
       aria-valuemin={min}
       aria-valuemax={max}
-      // On the closed rail it is for the pointer only: the keyboard opens the sidebar with its toggle.
+      // On the closed rail it is for the pointer only. The keyboard opens the sidebar with its toggle.
       tabIndex={collapsed ? -1 : 0}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}

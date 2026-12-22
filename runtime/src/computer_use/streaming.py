@@ -1,10 +1,15 @@
-"""Ordered, bounded delivery to each live viewer, and the reply being written, as a snapshot and updates."""
+"""Delivers live run events to each viewer in order, within a size limit; a reply being written goes as a snapshot,
+then updates."""
 
 import asyncio
 import json
 from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass
+
+from langchain_core.messages import AIMessage, AIMessageChunk
+
+from computer_use.replies import reply_text, web_searches, web_searching, web_sources
 
 
 @dataclass(frozen=True)
@@ -30,7 +35,7 @@ class Subscription:
         if self.overflow:
             return
         if self.bytes + size > self.limit:
-            # End this connection without "done": the client reconnects from its durable cursor and gets a snapshot.
+            # End without "done": the client reconnects from its durable cursor and gets a snapshot.
             self.pending.clear()
             self.bytes = 0
             self.overflow = True
@@ -90,42 +95,64 @@ class LiveStream:
 
 
 class Draft:
-    """What the main agent has written so far in the model call under way, empty between calls. `call` is LangGraph's
-    checkpoint namespace for it; `final` is whether its model said it writes the final reply. Viewers get it whole
-    ("draft") when a call starts or restarts, then each piece ("delta")."""
+    """The main agent's reply in the current model call, empty between calls, as the log will have it: its words with
+    their sources linked, and its web searches. `call` is the call's LangGraph checkpoint namespace; `final` whether the
+    model marked it the final reply. Viewers get "draft" at each (re)start and change of searches, then "delta" pieces
+    while the words only grow. A paused reply that is resumed (middleware.resume) is a new call in the same namespace,
+    whose blocks count from the start again: they follow the paused one's rather than merge into them."""
 
     def __init__(self):
-        self.call = ""
-        self.text = ""
-        self.final = False
         self.stream = LiveStream()
+        self.clear()
 
-    def add(self, call: str, text: str) -> None:
-        if call != self.call:
-            self.call, self.text, self.final = call, text, False
-            self._whole()
-        else:
-            self.text += text
-            self.stream.publish("delta", {"text": text})
+    def add(self, call: str, chunk: AIMessageChunk) -> None:
+        started = call != self.call
+        if started:
+            self.clear()
+            self.call = call
+        if self.reply is not None and chunk.id and chunk.id != self.reply.id:
+            self.paused += self.reply.content if isinstance(self.reply.content, list) else [self.reply.content]
+            self.reply = None
+        self.reply = chunk if self.reply is None else self.reply + chunk
+        written = self.reply.content if isinstance(self.reply.content, list) else [self.reply.content]
+        whole = AIMessage(content=[*self.paused, *written], response_metadata=self.reply.response_metadata)
+        text = reply_text(whole, partial=True)
+        searches = {"searching": web_searching(whole), "searches": web_searches(whole), "sources": web_sources(whole)}
+        if not started and text.startswith(self.text) and searches == self.searches:
+            if text != self.text:
+                self.stream.publish("delta", {"text": text[len(self.text):]})
+                self.text = text
+            return
+        self.text, self.searches = text, searches
+        self._whole()
 
     def answer(self, call: str) -> None:
         if call != self.call:
-            self.call, self.text = call, ""
+            self.clear()
+            self.call = call
         self.final = True
         self._whole()
 
     def restart(self) -> None:
-        """Takes back what the call under way wrote, for viewers too, as it is tried again."""
-        taken = self.text or self.final
+        """Discards the current call's reply, for viewers too, because the call is being retried."""
+        taken = self.text or self.final or self.searches != NO_SEARCHES
         self.clear()
         if taken:
             self._whole()
 
     def clear(self) -> None:
-        self.call, self.text, self.final = "", "", False
+        self.call, self.text, self.final, self.searches = "", "", False, NO_SEARCHES
+        self.reply: AIMessageChunk | None = None
+        self.paused: list = []  # the blocks of a paused reply, before those of the call resuming it
+
+    def snapshot(self) -> dict:
+        return {"text": self.text, "final": self.final, **self.searches}
 
     def _whole(self) -> None:
-        self.stream.publish("draft", {"text": self.text, "final": self.final})
+        self.stream.publish("draft", self.snapshot())
+
+
+NO_SEARCHES = {"searching": False, "searches": [], "sources": []}
 
 
 @dataclass(frozen=True)
@@ -133,14 +160,12 @@ class View:
     """A viewer's hold on a run in progress."""
 
     updates: Subscription
-    draft: str
-    seen: int  # the lines before the updates, which the store has
-    final: bool = False
+    draft: dict | None  # the reply being written (Draft.snapshot), if any
+    seen: int  # lines before the updates, which the store already has
 
 
 class Live:
-    """Streams the runs in progress in this process, each turn's and task's on its own.
-    Other servers' runs are not here."""
+    """One stream per turn and per task running in this process."""
 
     def __init__(self):
         self.streams: dict[str, LiveStream] = {}
@@ -163,12 +188,13 @@ class Live:
 
     @contextmanager
     def watch(self, run: str):
-        """Subscribe and capture the draft and the lines so far without yielding to other tasks, so the lines before
-        the updates are the ones the store has. Yields None if this process is not running the requested run."""
+        """Subscribes and captures the draft and lines so far without yielding, so the lines before the updates are the
+        store's. Yields None if this process isn't running the run."""
         stream = self.streams.get(run)
         if stream is None:
             yield None
             return
         draft = self.drafts.get(run)
         with stream.subscribe() as updates:
-            yield View(updates, draft.text if draft is not None else "", stream.index, draft is not None and draft.final)
+            shown = draft.snapshot() if draft is not None else None
+            yield View(updates, shown if shown and any(shown.values()) else None, stream.index)

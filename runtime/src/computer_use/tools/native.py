@@ -1,4 +1,4 @@
-"""Model-facing commands and browser tools on the Windows machine itself."""
+"""Command and browser tools that run on the Windows machine itself."""
 
 import re
 from dataclasses import replace
@@ -43,16 +43,15 @@ def command_tools(commands: Commands) -> list[BaseTool]:
     return [run_command]
 
 
-# The host's browser tools offered, without the prefix: enough to open, read and act on a page. Those that commit
-# nothing take no confirmation. Screenshots, uploads, files and diagnostics are left out: the screen covers them, and
-# every listed tool costs each call's input.
+# The host's browser tools we offer (unprefixed): enough to open, read and act on a page. Screenshots, uploads, files
+# and diagnostics are left out: the screen covers them, and each listed tool adds to every call's input.
 BROWSER_PREFIX = "browser_"
 READ_ONLY = {"list_pages", "select_page", "take_snapshot", "wait_for"}
 OFFERED = READ_ONLY | {
     "new_page", "navigate_page", "click", "fill", "fill_form", "press_key", "type_text", "evaluate_script",
     "handle_dialog",
 }
-# Opening a page is mostly followed by reading it: its snapshot comes along, which saves the agent a step.
+# Opening a page is usually followed by reading it, so the snapshot comes with it.
 SHOWS_PAGE = {"new_page", "navigate_page"}
 SELECTED = re.compile(r"^(\d+): .*\[selected\]$", re.M)
 CONFIRM = {
@@ -62,7 +61,6 @@ CONFIRM = {
 
 
 def browser_tools(listed: list[dict], commands: Commands) -> list[BaseTool]:
-    """The offered browser tools among those the host lists, called through it."""
     offered = {BROWSER_PREFIX + name for name in OFFERED}
     return [_browser_tool(spec, commands) for spec in listed if spec.get("name") in offered]
 
@@ -71,7 +69,7 @@ def _browser_tool(spec: dict, commands: Commands) -> BaseTool:
     name = spec["name"]
     short = name.removeprefix(BROWSER_PREFIX)
     schema = spec.get("inputSchema", {"type": "object"})
-    # No file is written from a page: the tools' file paths are left out.
+    # No file path arguments, so nothing from a page is written to a file.
     properties = {key: value for key, value in schema.get("properties", {}).items() if key != "filePath"}
     required = [key for key in schema.get("required", []) if key in properties]
     confirms = short not in READ_ONLY
@@ -87,7 +85,7 @@ def _browser_tool(spec: dict, commands: Commands) -> BaseTool:
                 confirmation(args)
             except ValueError as error:
                 return ToolMessage(f"Not executed: {error}", tool_call_id=runtime.tool_call_id, name=name, status="error")
-        # A strict schema has the model write every field: one left out comes as null.
+        # Under a strict schema, an omitted field arrives as null.
         sent = {
             key: value for key, value in args.items()
             if key not in CONFIRM and not (value is None and key not in required)

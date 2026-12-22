@@ -1,4 +1,4 @@
-"""The conversation as the agents of its tasks read it: the plan, the tasks at work and what was done so far."""
+"""The conversation as task agents see it: the plan, the running tasks, and what has been done so far."""
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
@@ -13,17 +13,14 @@ from computer_use.storage import TURN, Event, RunSummary, Runs
 
 
 class Tasks(Protocol):
-    """A session's running tasks, as far as the blackboard goes."""
-
-    def on_steps(self) -> dict[str, list[str]]: ...  # their ids, by the plan's step they were handed
+    def on_steps(self) -> dict[str, list[str]]: ...  # task ids, grouped by assigned plan step
     def at_work(self) -> list[dict]: ...  # each one's id, agent, title and steps
-    async def ask(self, id: str, question: str) -> str: ...  # put to the main agent; its answer, once it gave one
+    async def ask(self, id: str, question: str) -> str: ...
 
 
 @dataclass(frozen=True)
 class Board:
-    """The conversation as one task reads it: the user's messages before this session's, every task that has ended, this
-    session's included, the plan and the tasks at work."""
+    """What one task sees: user messages from other sessions, every ended task, the plan and the running tasks."""
 
     reader: str
     requests: list[str]
@@ -40,17 +37,14 @@ class Board:
 
 @dataclass
 class Blackboard:
-    """A session's view of its conversation."""
-
     store: Runs
     thread: str
     session: str
     plan: Plan
     tasks: Tasks
-    finished: dict[str, tuple[list[str], list[dict]]] = field(default_factory=dict)  # what a turn that ended holds
+    finished: dict[str, tuple[list[str], list[dict]]] = field(default_factory=dict)  # ended turns' parts, by run id
 
     async def read(self, reader: str) -> Board:
-        """The board as task `reader` reads it now."""
         requests, ended = [], []
         for summary in await self.store.runs(self.thread):
             if summary.kind == TURN:
@@ -66,17 +60,17 @@ class Blackboard:
         return read
 
     def add_turns(self, logs: Iterable[Log]) -> None:
-        """Keep the ended turns of logs read already, so the board does not read them again."""
+        """Cache ended turns from logs already read, so the board doesn't read them again."""
         for log in logs:
             if log.summary.kind == TURN and log.summary.ended is not None:
                 self.finished[log.summary.id] = self.parts(log.events)
 
     def parts(self, events: list[Event]) -> tuple[list[str], list[dict]]:
-        """A turn's part of the board: the user's messages, when another session's, and the tasks that ended in it."""
+        """A turn's part of the board: its user messages if another session ran it, and the tasks that ended in it."""
         other_session = bool(events) and events[0]["type"] == "start" and events[0]["session"] != self.session
         return user_messages(events) if other_session else [], tasks(events)
 
     def show(self, log: Trajectory) -> None:
-        """Log the plan as it stands, for the page; a conversation without one logs nothing."""
+        """Log the current plan for the page, if there is one."""
         if self.plan.steps:
             log.plan(self.plan.snapshot(self.tasks.on_steps()))

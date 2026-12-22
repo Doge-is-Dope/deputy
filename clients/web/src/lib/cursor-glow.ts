@@ -1,10 +1,9 @@
 import { buildFullCanvas, drawingRatio, releaseFullCanvas } from "@/lib/webgl"
 
-/** The agent pointer's outline in its 24px SVG. The glow recolors that pointer's drop shadows, keeping their shape. */
+/** The agent pointer's outline in its 24px SVG; the glow recolors its drop shadows. */
 export const CURSOR_PATH = "M3.85 3.85 16.65 8.65 10.89 10.89 8.65 16.65Z"
 
-// The glow's colors: base + amp * cos(phase + offset), a phase that runs on GLOW_SPEED radians a second and grows
-// across the glow along GLOW_DIRECTION, in the shader below.
+// Colors: base + amp * cos(phase + offset). The phase advances GLOW_SPEED radians a second, and along GLOW_DIRECTION.
 const BASE = [0.56, 0.59, 0.82]
 const AMP = [0.28, 0.27, 0.13]
 const OFFSET = [0, 2.094, 4.189]
@@ -31,7 +30,7 @@ void main() {
   gl_FragColor = vec4(color * alpha, alpha);
 }`
 
-/** The visible SVG's white outline and its two original CSS drop shadows, rasterized once at 2x. */
+/** The SVG's outline and its two CSS drop shadows, rasterized once at 2x. */
 function shadowMask() {
   const source = document.createElement("canvas")
   const mask = document.createElement("canvas")
@@ -76,7 +75,7 @@ function build(gl: WebGLRenderingContext, mask: HTMLCanvasElement) {
   }
 }
 
-/** Starts the recolored shadow. Unsupported/lost rendering keeps the original CSS shadow. */
+/** Without WebGL, or once it is lost, the CSS shadow stays. */
 export function createCursorGlow(canvas: HTMLCanvasElement) {
   const mask = shadowMask()
   if (!mask) return

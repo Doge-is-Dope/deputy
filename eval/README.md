@@ -30,7 +30,7 @@ eval/ev report             # pass rates, the grading sheet and the HTML report
 
 To try a version by hand the same way, `eval/ev serve [--version REF]` serves it on port 8001 until Ctrl-C. Docker commands use your current Docker context (`docker context use` or `DOCKER_CONTEXT`).
 
-The eval runs on the computer `CU_EVAL_DESKTOP` names, else the only one connected. The eval and web servers share stored runs and each computer's lock. Only one run can use a computer at a time. Task setups and the cleanup script hold the same lock while they type; if something else holds it, the eval stops. Eval conversations appear under the eval project in the web UI. To follow them live, run `CU_API_URL=http://127.0.0.1:8001 bun run dev` in `clients/web/`. Versions predating the CLI's HTTP API client are unsupported.
+The eval runs on the computer `CU_EVAL_DESKTOP` names, else the only one connected. The eval and web servers share stored runs and each computer's lock. Only one run can use a computer at a time. Task setups and the cleanup script hold the same lock while they type; if something else holds it, the eval stops. Eval conversations appear under the eval project in the web UI. To follow them live, run `CU_API_URL=http://127.0.0.1:8001 bun run dev` in `clients/web/`. Versions predating the CLI's HTTP API client are unsupported. Versions predating per-user desktop folders (`<user>/<id>/`) can't share a computer with a newer server and are unsupported too.
 
 ## Tasks
 
@@ -71,15 +71,17 @@ Before each task, `run` checks that the desktop is connected, available and matc
 
 ### On Linux
 
-Start the Linux desktop (`docker compose --profile linux up -d` in `runtime/`), save it as an x11 computer and connect it, then run the Linux tasks on it:
+Create a Linux computer on the runtime's host and start it, then run the Linux tasks on it:
 
 ```bash
-export CU_EVAL_DESKTOP=linux        # the saved computer's id, when more than one is connected
+uv run --project clients/cli computer-use create-desktop --connect  # once, or Create in the web page's settings
+uv run --project clients/cli computer-use connect <id>              # later: start it again, with the id it printed
+export CU_EVAL_DESKTOP=<id>         # when more than one computer is connected
 eval/ev reset --accept              # once: the clean desktop is the dock on its backdrop
 eval/ev run count-linux web-form-linux --trials 3
 ```
 
-The setup runs in the container `computer-use-linux-desktop-1`; set `CU_EVAL_CONTAINER` for another, such as a second desktop started with `DISPLAY=:98`.
+The setup runs as the desktop user in that computer's own container, which the eval finds by its labels; set `COMPOSE_PROJECT_NAME` if the stack runs under another project name.
 
 Close unrelated windows yourself before testing. If only the wallpaper changed, update the baseline with `eval/ev reset --accept`.
 

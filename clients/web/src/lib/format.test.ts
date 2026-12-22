@@ -8,6 +8,7 @@ import {
   formatDuration,
   greeting,
   problemOf,
+  searchedFor,
   stepCode,
 } from "@/lib/format"
 
@@ -127,8 +128,12 @@ describe("greeting", () => {
 })
 
 describe("a computer's connection", () => {
-  const up = { computer: { connected: true, detail: "up", final: false } }
-  const down = { computer: { connected: false, detail: "gone", final: false } }
+  const up = {
+    computer: { connected: true, detail: "up", final: false, reason: "" },
+  } as const
+  const down = {
+    computer: { connected: false, detail: "gone", final: false, reason: "" },
+  } as const
 
   it("is the computer's own, and no problem while it is reached", () => {
     expect(connectionOf(up).connected).toBe(true)
@@ -147,5 +152,15 @@ describe("a computer's connection", () => {
   it("is the service's while the runtime cannot be reached", () => {
     expect(problemOf(null, true)).toEqual({ code: "E-SERVICE", detail: "" })
     expect(problemOf(up, true)).toEqual({ code: "E-SERVICE", detail: "" })
+  })
+})
+
+describe("searchedFor", () => {
+  it("reads site filters as the sites after the words", () => {
+    expect(searchedFor("hours site:www.example.org OR site:example.com")).toBe(
+      "hours | example.org · example.com"
+    )
+    expect(searchedFor("site:example.org")).toBe("site:example.org")
+    expect(searchedFor("taipei 101 hours")).toBe("taipei 101 hours")
   })
 })

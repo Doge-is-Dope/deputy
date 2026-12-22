@@ -5,14 +5,13 @@ import { ScreenshotPeek } from "@/components/screenshot-viewer"
 import { screenshotUrl } from "@/lib/api"
 import { useT } from "@/lib/i18n"
 
-/** What was asked last, kept while its row folds away so it does not go blank as it closes. */
+/** The last question, kept while its row folds away so the row doesn't go blank as it closes. */
 export type Asked = {
   question: string | null
-  shot: { run: string; name: string } | null // the screen the step was decided from
+  shot: { run: string; name: string } | null
 }
 
-/** The row over the composer's text that says what it asks, with a small copy of the screen a step was decided from,
- * which opens full size. */
+/** The question above the composer's text, with a thumbnail of the screen the step was decided from. */
 export function QuestionRow({
   question,
   asked,
@@ -20,16 +19,15 @@ export function QuestionRow({
   onMoved,
   onView,
 }: {
-  question: string | null // what is asked now; null while nothing is, and the row is shut
+  question: string | null // null shuts the row
   asked: Asked
   moving: boolean // the row is opening or closing
   onMoved: () => void
-  onView: () => void // enlarge the screen
+  onView: () => void // enlarges the screenshot
 }) {
   const t = useT()
-  // It opens from nothing (grid rows 0fr to 1fr) and folds back, what it says fading in and out with it. The composer
-  // grows upward, and the conversation, following its end, moves up with it. Not a tray floating over the
-  // conversation: one composer, the question part of it.
+  // The row opens from nothing (grid rows 0fr to 1fr) as part of the composer, which grows upward, not as a tray over
+  // the conversation.
   return (
     <div
       inert={!question}
@@ -42,18 +40,17 @@ export function QuestionRow({
         question ? "grid-rows-[1fr]" : "grid-rows-[0fr]"
       )}
     >
-      {/* Held at the bottom, by the text, so the rising top edge uncovers it rather than cutting through it. */}
+      {/* Pinned to the bottom, next to the text, so the rising top edge uncovers it instead of cutting through it. */}
       <div className="flex min-h-0 flex-col justify-end overflow-hidden">
         <div
           className={cn(
             "flex shrink-0 items-center gap-2.5 pt-3.5 pr-4 pl-4.5 transition-[opacity,translate] duration-300 ease-(--ease-drawer) motion-reduce:transition-none",
-            // Closing, its words fade in half the fold, so the shrinking row never cuts through them.
+            // When closing, the text fades in half the fold's time, so the shrinking row never cuts through it.
             !question &&
               "translate-y-2 opacity-0 [transition-duration:150ms,300ms]"
           )}
         >
-          {/* A hand held up, as the conversation shows a step waiting or a takeover asked. In the column of the plus
-            button's icon. */}
+          {/* As the conversation shows for a waiting step, lined up with the plus button's icon. */}
           <HandIcon className="size-5 shrink-0 text-warning" />
           <p className="min-w-0 py-0.5 text-sm text-pretty">{asked.question}</p>
           {asked.shot && (

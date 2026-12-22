@@ -24,18 +24,24 @@ function fixture() {
     ),
     conversations: vi.fn(
       async ({
+        starred,
         before,
         limit = 20,
       }: {
         project?: string | null
+        starred?: boolean
         before?: string | null
         limit?: number
       } = {}) => {
+        const listed =
+          starred === undefined
+            ? items
+            : items.filter((each) => !!each.starred === starred)
         const start = Number(before ?? 0)
-        const end = Math.min(start + limit, items.length)
+        const end = Math.min(start + limit, listed.length)
         return {
-          items: items.slice(start, end),
-          next: end < items.length ? String(end) : null,
+          items: listed.slice(start, end),
+          next: end < listed.length ? String(end) : null,
         }
       }
     ),
@@ -43,27 +49,34 @@ function fixture() {
   return { source, loader: new ConversationLists(source), items, projects }
 }
 
+/** Which list each request asked for: a project's (its id), the recents (null), the latest (undefined) or the starred. */
+const asked = (calls: [{ project?: string | null; starred?: boolean }?][]) =>
+  calls.map(([q]) => (q?.starred ? "starred" : q?.project))
+
 describe("lazy conversation lists", () => {
   it("fetches only recents until a project opens, and caches its first page", async () => {
     const { source, loader } = fixture()
     await loader.refresh()
-    expect(source.conversations.mock.calls.map(([q]) => q?.project)).toEqual([
+    expect(asked(source.conversations.mock.calls)).toEqual([
       null,
       undefined,
+      "starred",
     ])
     const first = loader.read("p1")
     loader.read("p1")
     await first
     expect(loader.get().pages?.get("p1")?.items).toHaveLength(5)
     await loader.read("p1")
-    expect(source.conversations).toHaveBeenCalledTimes(3)
+    expect(source.conversations).toHaveBeenCalledTimes(4)
     await loader.refresh()
-    expect(source.conversations.mock.calls.map(([q]) => q?.project)).toEqual([
+    expect(asked(source.conversations.mock.calls)).toEqual([
       null,
       undefined,
+      "starred",
       "p1",
       null,
       undefined,
+      "starred",
       "p1",
     ])
   })
@@ -123,9 +136,10 @@ describe("lazy conversation lists", () => {
     )
     const refreshed = loader.refresh()
     await new Promise((resolve) => setTimeout(resolve))
-    expect(source.conversations.mock.calls.map(([q]) => q?.project)).toEqual([
+    expect(asked(source.conversations.mock.calls)).toEqual([
       null,
       undefined,
+      "starred",
     ])
     answer(projects)
     await refreshed
@@ -138,11 +152,31 @@ describe("lazy conversation lists", () => {
     expect(loader.get().latest).toEqual(items.slice(0, 20))
     await loader.load(null)
     expect(
-      source.conversations.mock.calls.filter(([q]) => q?.project === undefined)
+      asked(source.conversations.mock.calls).filter((q) => q === undefined)
     ).toHaveLength(1)
     items.shift()
     await loader.refresh()
     expect(loader.get().latest).toEqual(items.slice(0, 20))
+  })
+  it("lists the starred ones apart, every one of them, and leaves them out of the recents only", async () => {
+    const { source, loader, items } = fixture()
+    for (const each of items.slice(10, 130)) each.starred = true
+    await loader.refresh()
+    await loader.read("p1")
+    // Asked by the recents to leave them out, their pages come back full; a project, which still holds its starred
+    // ones, lists them.
+    for (const [q] of source.conversations.mock.calls)
+      if (q?.project === null) expect(q?.starred).toBe(false)
+      else if (q?.project !== undefined) expect(q?.starred).toBeUndefined()
+    expect(loader.get().pages?.get(null)?.items).toEqual([
+      ...items.slice(0, 10),
+      ...items.slice(130, 140),
+    ])
+    // More than a page of them: read to the end.
+    expect(loader.get().starred).toEqual(items.slice(10, 130))
+    // A running one is held by the starred list, so it is not read by itself.
+    await loader.refresh(["20"])
+    expect(source.runsOf).not.toHaveBeenCalled()
   })
   it("reads a running conversation by itself only when no list holds it", async () => {
     const { source, loader } = fixture()

@@ -33,7 +33,7 @@ import {
 import { Markdown } from "@/components/markdown/markdown"
 import { ScreenshotPeek } from "@/components/screenshot-viewer"
 
-/** The structured reason an action was held back, or null for one that ran or failed. */
+/** The display text for why an action was held back, or null for one that ran or failed. */
 export function skippedReason(
   reason: ActionReason | null | undefined,
   result: string,
@@ -45,13 +45,11 @@ export function skippedReason(
     : result.split("\n", 1)[0]
 }
 
-// The runtime's smallest thumbnail width (server.py THUMBNAIL_WIDTHS); these show 36 wide.
+// The runtime's smallest thumbnail width (server.py THUMBNAIL_WIDTHS). These display 36px wide.
 const THUMBNAIL_WIDTH = 160
 
-/**
- * A step's screen, small, at the end of its line: the screen it left, opening the run's screenshots there; or for the
- * step under way, the screen as it is now (a green dot), opening the live view.
- */
+/** The screen a finished step left, opening the run's screenshots; for the running step, the current screen with a
+ * green dot, opening the live view. */
 export function Thumbnail({
   run,
   name,
@@ -90,7 +88,7 @@ export function Thumbnail({
   )
 }
 
-/** Expandable action row with progress, result, approval details and screenshot; a failed one opens on its error. */
+/** Expandable action row with progress, result, approval details and screenshot. A failed one starts open. */
 export function StepLine({
   step,
   run,
@@ -103,21 +101,20 @@ export function StepLine({
   step: Step
   run: string
   running: boolean
-  waiting: string | null // the step waits for the user: what it says instead of its action
+  waiting: string | null // shown instead of its action while it waits for the user
   full: boolean // every step shows its screen
-  ended: boolean // the run is over: a step still waiting for the user's approval never ran
-  onOpenShot: (name: string) => void
+  ended: boolean // the run is over, so a step still waiting for approval never ran
+  onOpenShot: (step: string) => void // by the step's key
 }) {
   const t = useT()
-  // Until the user opens or closes it: open if it failed, so its error shows once, under it.
+  // Null until the user opens or closes it; until then, open if the step failed.
   const [chosen, setChosen] = useState<boolean | null>(null)
   const { tool, args } = stepTool(step)
   const errored = step.action?.status === "error"
   const { icon: Icon, label } = describeAction(tool, args)
-  // A failed command's first line is its error, shown below already; what it printed follows in the code block.
+  // A failed command's first line is its error, already shown below. The rest of its output goes in the code block.
   const code = stepCode(tool, args, step.action?.result, errored)
-  // An action held back on purpose (the user had control, the screen moved on, the user declined it) did not fail: it
-  // is struck out, with the reason, and not shown in red.
+  // An action held back on purpose didn't fail: it is struck through with the reason, not shown in red.
   const skipped = step.action
     ? skippedReason(step.action.reason, step.action.result, t)
     : null
@@ -146,7 +143,6 @@ export function StepLine({
         ? HandIcon
         : Icon
   const details = [asked, skipped, error].filter(Boolean)
-  // A step with nothing more to show does not open.
   const opens =
     details.length > 0 || (shot !== null && !full) || Boolean(code?.code)
   const open = chosen ?? failed
@@ -168,7 +164,7 @@ export function StepLine({
             className={cn("min-h-7", waiting && "text-foreground")}
           >
             <TraceIcon>
-              {/* The spinner while it runs, then its own icon, crossing over in one place. */}
+              {/* The spinner, then its own icon, crossing over in the same spot. */}
               <span className="swap">
                 <SpinnerIcon
                   className="size-4"
@@ -180,7 +176,7 @@ export function StepLine({
                 />
               </span>
             </TraceIcon>
-            {/* Struck through under ⊘, so it says it didn't run without the words; opened, the reason says why. */}
+            {/* Struck through under ⊘: it didn't run. Opened, the reason says why. */}
             <TraceTitle className={cn(skipped && "line-through")}>
               {waiting ?? label}
             </TraceTitle>
@@ -200,7 +196,7 @@ export function StepLine({
             run={run}
             name={shot}
             label={t.run.enlarge(label)}
-            onOpen={() => onOpenShot(shot)}
+            onOpen={() => onOpenShot(step.key)}
           />
         )}
       </div>
@@ -223,7 +219,7 @@ export function StepLine({
         {shot && !full && (
           <button
             type="button"
-            onClick={() => onOpenShot(shot)}
+            onClick={() => onOpenShot(step.key)}
             aria-label={t.run.enlarge(label)}
             className="block cursor-zoom-in rounded-lg outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
           >
@@ -243,7 +239,7 @@ export function StepLine({
   )
 }
 
-/** A line with an icon that only says something: a note of the runtime's, a wait, the work's result. */
+/** A non-interactive line with an icon: a runtime note, a wait, or the work's result. */
 export function PlainLine({
   icon,
   children,
@@ -263,10 +259,7 @@ export function PlainLine({
   )
 }
 
-/**
- * A line of the plan's among the actions: what the agent said with it, then a step it finished, by the plan's name for
- * it, or its question to the main agent, waiting, and once answered the answer under it.
- */
+/** What the agent said, then a plan step it finished or its question to the main agent, with the answer below. */
 export function PlanLine({ step, waiting }: { step: Step; waiting: boolean }) {
   const { args } = stepTool(step)
   const answer = step.action?.answer
@@ -311,11 +304,8 @@ export function PlanLine({ step, waiting }: { step: Step; waiting: boolean }) {
   )
 }
 
-/**
- * Steps in a row: what the agent said as it took the first, in full, then the steps one by one while they are under
- * way; once done, they fold into one line of what they did by kind, which opens them again. Steps seen while under way
- * stay open once done: folding them would pull away what is being read.
- */
+/** Consecutive steps, folded once done into one summary line. Steps seen in progress stay open, since folding them
+ * would pull away what is being read. */
 export function PhaseLine({
   phase,
   icon: Icon,
@@ -323,8 +313,8 @@ export function PhaseLine({
   lines,
 }: {
   phase: Phase
-  icon: ComponentType<SVGProps<SVGSVGElement>> // what the agent works with: the computer, or code
-  current: boolean // the group under way
+  icon: ComponentType<SVGProps<SVGSVGElement>> // the computer, or code
+  current: boolean // the group is in progress
   lines: ReactNode[]
 }) {
   const [chosen, setChosen] = useState<boolean | null>(null)
@@ -356,7 +346,7 @@ export function PhaseLine({
             </TraceLine>
           </TraceCollapsibleTrigger>
         )}
-        {/* Under way, the steps are lines of the work as any other; folding, they go under their line. */}
+        {/* In progress, the steps sit among the work's other lines. */}
         <TraceCollapsibleContent
           className={cn("space-y-0.5", current && "my-0 ml-0 border-l-0 pl-0")}
         >

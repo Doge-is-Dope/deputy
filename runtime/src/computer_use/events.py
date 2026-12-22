@@ -1,10 +1,10 @@
-"""The structured part of the run log the web interface reads; text never identifies a state or a refusal."""
+"""Structured run-log fields the web client reads, so it never infers a state or a refusal from text."""
 
 from typing import Literal, TypedDict
 
 NoteCode = Literal[
     "userControl", "controlReturned", "disconnected", "reconnected", "interrupted", "stuck", "declined", "gone",
-    "unusable", "runnerUnusable", "takeoverRequested", "goal", "memoryUsed",
+    "unusable", "runnerUnusable", "takeoverRequested", "goal", "memoryUsed", "compacting",
 ]
 ActionReason = Literal[
     "userControl", "userActed", "screenChanged", "disconnected", "declined", "tookControl", "batched",
@@ -12,6 +12,8 @@ ActionReason = Literal[
 ]
 
 CONFIRM_FIELDS = ("needs_confirmation", "consequence")
+# The main agent's tool whose action carries the computer it created: {"id", "name"}.
+CREATE_LINUX_COMPUTER = "create_linux_computer"
 
 
 class NoteData(TypedDict, total=False):
@@ -37,17 +39,16 @@ class PlanStep(TypedDict):
     done_when: str
     needs: list[str]
     status: StepStatus
-    tasks: list[str]  # the ids of the tasks at work on it
+    tasks: list[str]  # ids of the tasks working on this step
 
 
 class PlanSnapshot(TypedDict):
-    version: int  # the newest of a conversation's snapshots is the highest
+    version: int  # a conversation's newest snapshot has the highest
     steps: list[PlanStep]
 
 
 def shown_args(args: dict) -> dict:
-    """An action's arguments as people read them: without the approval fields or those left empty, which in a
-    batch's actions are most of them."""
+    """An action's arguments for display, without approval fields or empty ones (most of a batch action's)."""
     shown = {key: value for key, value in args.items() if key not in CONFIRM_FIELDS and value is not None}
     if isinstance(shown.get("actions"), list):
         shown["actions"] = [

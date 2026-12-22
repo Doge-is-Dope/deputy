@@ -1,4 +1,4 @@
-# The runtime, the web page, isolated code runner, the database and an optional Linux desktop.
+# The runtime, the web page, isolated code runner, the database and the launcher of Linux desktops.
 # Configuration: .env (see .env.example).
 name: computer-use
 
@@ -35,6 +35,8 @@ services:
       - CU_TURN_URL=${CU_TURN_URL:-turn:localhost:3478?transport=tcp}  # as the browser sees it
       - CU_WEB_URL=${CU_WEB_URL:-http://localhost:8080}  # the web service's page, as the browser sees it
       - CU_CODE_RUNNER_URL=unix:///run/code-runner/runner.sock
+      # Linux desktops users create; while the launcher is off (no linux profile), none is created or started.
+      - CU_DESKTOP_LAUNCHER=/run/desktop-launcher/launcher.sock
     ports:
       - "127.0.0.1:8000:8000"  # HTTP API for the CLI and the web dev server
       - "127.0.0.1:8001:8001"  # the eval's server, for the version it tests (eval/README.md)
@@ -43,7 +45,11 @@ services:
       - ./data:/app/data  # screenshots, attached files and each computer's control state, readable from the Mac
       - code-runner:/run/code-runner  # the code runner's socket
       - rdp-certs:/root/.config/freerdp  # RDP hosts' certificates, trusted on first use, kept across rebuilds
-      - x11:/tmp/.X11-unix  # the Linux desktop's display, :99
+      - desktop-launcher:/run/desktop-launcher  # the desktop launcher's socket
+      # Every Linux desktop's display folder; the runtime links a display of its own to each it connects.
+      - desktops:/desktops:ro
+      # Every Linux desktop's ~/Shared, where the runtime passes files to and from it, a folder per conversation.
+      - desktop-files:/desktop-files
     depends_on:
       mongo: {condition: service_healthy}
 
@@ -56,18 +62,44 @@ services:
       - "${CU_BIND:-127.0.0.1}:8080:80"
     depends_on: [runtime]
 
-  # A Linux desktop the agent can work on, with a dock of Chromium, a terminal and a file manager: save it with the CLI
-  # as a computer of kind x11 at display :99 (runtime/README.md). Only its display is shared with the runtime; its own
-  # network reaches the internet, not the runtime or the database.
-  # Started with `docker compose --profile linux up -d`.
+  # The Linux desktops users create, one container of this image each, run by the desktop launcher: built here, never
+  # run by compose.
   linux-desktop:
     build: linux-desktop
     image: computer-use-linux-desktop:local
     profiles: [linux]
+    scale: 0
+
+  # Starts, stops and removes the Linux desktops: the only service with the Docker socket, so it has no network, no
+  # secrets and no say in what it runs beyond a desktop's key (desktop-launcher/server.py). Off without the linux
+  # profile (.env.example). The desktops outlive `docker compose down`, their files kept; to remove them, their homes
+  # and their network too:
+  # docker rm -f $(docker ps -aq --filter label=computer-use.project=computer-use)
+  # docker volume rm $(docker volume ls -q --filter label=computer-use.project=computer-use)
+  # docker network rm $(docker network ls -q --filter label=computer-use.project=computer-use)
+  desktop-launcher:
+    build: ../desktop-launcher
+    image: computer-use-desktop-launcher:local
+    profiles: [linux]
     init: true
-    networks: [desktop]
+    read_only: true
+    cap_drop: [ALL]  # root only to own the Docker socket's file
+    security_opt: [no-new-privileges:true]
+    pids_limit: 256  # each docker command it runs has a dozen threads
+    mem_limit: 256m
+    cpus: 0.5
+    network_mode: none
+    environment:
+      SOCKET: /run/desktop-launcher/launcher.sock
+      PROJECT: ${COMPOSE_PROJECT_NAME}
+      IMAGE: computer-use-linux-desktop:local
+      DESKTOPS_VOLUME: ${COMPOSE_PROJECT_NAME}_desktops
+      FILES_VOLUME: ${COMPOSE_PROJECT_NAME}_desktop-files
     volumes:
-      - x11:/tmp/.X11-unix
+      - /var/run/docker.sock:/var/run/docker.sock
+      - desktop-launcher:/run/desktop-launcher
+      - desktops:/desktops:ro  # to see a desktop's display open, and the disk free under it
+      - desktop-files:/desktop-files:ro  # to see whether a desktop has shared files left
     restart: unless-stopped
 
   # Isolated code runner: no network, runtime files or secrets.
@@ -118,16 +150,21 @@ services:
       start_interval: 1s
     restart: unless-stopped
 
-networks:
-  default:
-  desktop:  # the Linux desktop's own
-
 volumes:
   mongo:  # database files
-  x11:  # the Linux desktop's X socket
   rdp-certs:  # see the runtime's volumes
   # The code runner's working folders, a conversation's until it is deleted or unused for 30 days (code-runner/server.py).
   workspace:
   # Holds only the code runner's socket: in memory, the runner's to write, and root's (the runtime's) to use.
   code-runner:
     driver_opts: {type: tmpfs, device: tmpfs, o: "uid=1000,gid=1000,mode=0700,size=1m"}
+  # Holds only the desktop launcher's socket, root's (the launcher's and the runtime's) alone.
+  desktop-launcher:
+    driver_opts: {type: tmpfs, device: tmpfs, o: "uid=0,gid=0,mode=0700,size=1m"}
+  # A folder per Linux desktop, named by its key, with its display's socket; the launcher names the volume to Docker.
+  desktops:
+    name: ${COMPOSE_PROJECT_NAME}_desktops
+  # A root's folder per Linux desktop, named by its key, mounted as its ~/Shared; the runtime makes a folder per
+  # conversation in it, the desktop user's. The launcher names the volume to Docker.
+  desktop-files:
+    name: ${COMPOSE_PROJECT_NAME}_desktop-files

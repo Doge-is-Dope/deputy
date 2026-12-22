@@ -44,10 +44,8 @@ import { carriedBy, NEW_PROJECT, TAKES } from "@/components/sidebar/drag"
 import { DROP, FOLD, fold } from "@/components/sidebar/motion"
 import type { Lists } from "@/hooks/use-api"
 
-/** The row that makes a project while there is none, under Projects: a folder with a
- * plus on the folders' column, as a project's row has its folder. A conversation dropped on it goes into the project it makes, the
- * row outlined meanwhile as a project is. Where the last project is folding shut, it opens as that closes up, so the list
- * below moves one way only. */
+/** Shown when there are no projects; a conversation dropped on it goes into the new one. It opens as the last project
+ * folds shut, so the list below moves one way only. */
 export function NewProjectRow({
   onCreate,
   opening,
@@ -80,11 +78,8 @@ export function NewProjectRow({
   )
 }
 
-/** A project's row and its conversations set in under it: a folder (open while its conversations are shown) and its
- * name, a click showing or hiding them, while shut one mark as a conversation's row has (a run that waits for the user,
- * a spinner for a run under way, a dot for replies that came meanwhile), and on hover a menu that renames it, shows its
- * rules or deletes it with them, and a link to begin a conversation in it (its home). Dragged by its row, it takes
- * another place in the list, the others making room; a conversation dropped on it goes into it. */
+/** A project's row with its conversations under it. While shut, it shows the mark a conversation row would. Drag it to
+ * reorder; drop a conversation on it to move it in. */
 export function ProjectGroup({
   project,
   name,
@@ -104,28 +99,28 @@ export function ProjectGroup({
   lists,
   children,
 }: {
-  project: string // its id
+  project: string
   name: string
   items: Conversation[]
-  open: boolean // its conversations shown
-  held: boolean // being dragged, until it is dropped
-  selected: boolean // its home is the page open
-  reading: number // which of its conversations is the page open, or -1
+  open: boolean
+  held: boolean // being dragged
+  selected: boolean // its home page is open
+  reading: number // index of the conversation whose page is open, or -1
   onOpen: (open: boolean) => void
-  running: boolean // one of its conversations has a run under way
-  needsYou: boolean // that run waits for the user: an approval or a takeover
+  running: boolean // a conversation in it has a run going
+  needsYou: boolean // that run waits for an approval or a takeover
   unread: number // conversations whose latest run ended since the user saw them
   failed: boolean // one of those ended in an error
   onRename: (name: string) => Promise<void>
-  onDelete: () => void // its menu's 刪除: asked about first, unless it is empty
-  leaving?: boolean // deleted: its row and its conversations fold shut as one
-  lists: Lists // its conversations beyond those listed, and loading them
+  onDelete: () => void // confirmed first unless the project is empty
+  leaving?: boolean // deleted: the row and its conversations fold shut together
+  lists: Lists
   children: ReactNode
 }) {
   const t = useT()
   const { read, load } = lists
   const loading = lists.loading(project)
-  // Only a first read retries by itself; a page after it fails back to Show more.
+  // Only the first read retries on its own; a later page that fails falls back to Show more.
   const failedRead = lists.failed(project) && !lists.loaded(project)
   const failures = useRef(0)
   useEffect(() => {
@@ -149,7 +144,7 @@ export function ProjectGroup({
     return () => window.clearTimeout(timer)
   }, [open, leaving, project, read, load, loading, failedRead])
   const { isMobile, setOpenMobile } = useSidebarSheet()
-  // Enter or blur renames it to a changed, nonempty name; Escape cancels, as a conversation's rename does.
+  // Enter or blur saves a changed, nonempty name; Escape cancels.
   const [draft, setDraft] = useState<string | null>(null)
   const commit = () => {
     if (draft === null) return
@@ -157,7 +152,7 @@ export function ProjectGroup({
     setDraft(null)
     if (given && given !== name) void onRename(given)
   }
-  // The others make room on the drawer's curve, as the lists fold (FOLD).
+  // The other projects make room on the same curve the lists fold on (FOLD).
   const {
     setNodeRef,
     setActivatorNodeRef,
@@ -174,14 +169,12 @@ export function ProjectGroup({
       ? null
       : { duration: 200, easing: "cubic-bezier(0.32, 0.72, 0, 1)" },
   })
-  // Shut as it is picked up, so it moves as one row and the others make room for that alone, the others left as they
-  // are; open again as it is dropped, if it was, unfolding under its row as that glides into place (DROP).
+  // Shut while dragged, so the others make room for one row. It unfolds again as the drop settles (DROP).
   const shown = open && !held
-  // It unfolds once its first page is in: Base UI measures the panel as it opens, and a spinner measured there held
-  // the fold to one line, the rows snapping in at its end. A first read that failed opens on the spinner, retrying.
+  // Unfold only once the first page is loaded: Base UI measures the panel as it opens, and a spinner's height held the
+  // fold to one line. A failed first read unfolds onto the spinner while it retries.
   const unfolded = shown && (lists.loaded(project) || failedRead)
-  // A conversation from elsewhere carried over it, or over its conversations: a line around it and its folder open, to take
-  // it in. One of its own is home already.
+  // A conversation from elsewhere dragged over it outlines it and opens the folder.
   const carried = carriedBy(active)
   const target = isOver && carried !== undefined && carried.project !== project
   const Folder = shown || target ? FolderOpenIcon : FolderIcon
@@ -197,8 +190,7 @@ export function ProjectGroup({
             label: t.sidebar.newReplies(unread),
           }
         : null
-  // Deleted, it closes up where it was with its conversations, as a conversation's row does, the only project too: the
-  // new project row that takes its place is shorter than a project open on its conversations.
+  // Deleted, it folds shut with its conversations, even as the only project, since its replacement row is shorter.
   const item = useRef<HTMLLIElement | null>(null)
   useLayoutEffect(() => {
     const row = item.current
@@ -206,9 +198,8 @@ export function ProjectGroup({
     return fold(row, "out", "fold")
   }, [leaving])
   return (
-    // A plain item, not SidebarMenuItem: its conversations are inside it, and hovering one must not show this row's
-    // buttons. The row alone is the hover group, and what its buttons and dot are placed against. Dragged, it stays
-    // unseen where it would land, holding its place, while its row is carried (DraggedProject).
+    // A plain li, not SidebarMenuItem: hovering one of its conversations mustn't show this row's buttons. While
+    // dragged, it holds its landing space invisibly.
     <li
       ref={(node) => {
         setNodeRef(node)
@@ -225,7 +216,7 @@ export function ProjectGroup({
       <Collapsible open={unfolded}>
         <div className="group/menu-item relative">
           <SidebarMenuButton
-            // Its folder as the commands' icons above it: 20px, in the text's color, on the same column.
+            // Matches the command icons above: 20px, text color, same column.
             ref={setActivatorNodeRef}
             {...listeners}
             className="pl-row-icon"
@@ -234,17 +225,15 @@ export function ProjectGroup({
             onClick={() => onOpen(!open)}
           >
             <Folder className="shrink-0" />
-            {/* The name fades out before the trailing slot: the mark, or on hover the two buttons. On a touch screen the
-                buttons stay, with a run's mark before them. */}
+            {/* The name fades before the trailing mark or buttons. On touch screens the buttons always show. */}
             <span
               className={cn(
-                "min-w-0 flex-1 overflow-hidden mask-[linear-gradient(to_right,#000_calc(100%-2rem),transparent)] text-clip! whitespace-nowrap",
-                (spinning || mark) &&
-                  "mask-[linear-gradient(to_right,#000_calc(100%-3.625rem),transparent_calc(100%-2.125rem))]",
-                "group-hover/menu-item:mask-[linear-gradient(to_right,#000_calc(100%-5.625rem),transparent_calc(100%-4.125rem))] group-has-data-popup-open/menu-item:mask-[linear-gradient(to_right,#000_calc(100%-5.625rem),transparent_calc(100%-4.125rem))] group-has-[:focus-visible]/menu-item:mask-[linear-gradient(to_right,#000_calc(100%-5.625rem),transparent_calc(100%-4.125rem))]",
+                "min-w-0 flex-1 overflow-hidden name-fade text-clip! whitespace-nowrap",
+                (spinning || mark) && "name-fade-1",
+                "group-hover/menu-item:name-fade-2 group-has-data-popup-open/menu-item:name-fade-2 group-has-[:focus-visible]/menu-item:name-fade-2",
                 working
-                  ? "[@media(hover:none)]:mask-[linear-gradient(to_right,#000_calc(100%-7.625rem),transparent_calc(100%-6.125rem))]"
-                  : "[@media(hover:none)]:mask-[linear-gradient(to_right,#000_calc(100%-5.625rem),transparent_calc(100%-4.125rem))]"
+                  ? "[@media(hover:none)]:name-fade-3"
+                  : "[@media(hover:none)]:name-fade-2"
               )}
             >
               {name}
@@ -252,7 +241,7 @@ export function ProjectGroup({
             {(spinning || mark) && (
               <span
                 className={cn(
-                  "pointer-events-none absolute inset-y-0 right-row-end flex w-8 items-center justify-center group-hover/menu-item:opacity-0 group-has-data-popup-open/menu-item:opacity-0 group-has-[:focus-visible]/menu-item:opacity-0",
+                  "pointer-events-none absolute inset-y-0 right-row-end flex w-6 items-center justify-center group-hover/menu-item:opacity-0 group-has-data-popup-open/menu-item:opacity-0 group-has-[:focus-visible]/menu-item:opacity-0 pointer-coarse:w-8",
                   working
                     ? "[@media(hover:none)]:right-17"
                     : "[@media(hover:none)]:opacity-0"
@@ -275,8 +264,7 @@ export function ProjectGroup({
               </span>
             )}
           </SidebarMenuButton>
-          {/* Over the row, its folder and the name kept in place: the row's gap between them (gap-2.5), or the name
-              jumps as the field opens. */}
+          {/* Same gap-2.5 as the row, so the name doesn't jump as the field opens. */}
           {draft !== null && (
             <div className="absolute inset-0 z-10 flex items-center gap-2.5 rounded-md bg-sidebar-accent pr-2 pl-row-icon text-sidebar-accent-foreground">
               <Folder className="shrink-0" />
@@ -290,16 +278,16 @@ export function ProjectGroup({
               />
             </div>
           )}
-          {/* Shown on hover where a pointer can hover, and while the menu is open; on a touch screen they stay. */}
-          <span className="absolute inset-y-0 right-row-end flex group-hover/menu-item:opacity-100 group-has-data-popup-open/menu-item:opacity-100 group-has-[:focus-visible]/menu-item:opacity-100 [@media(hover:hover)]:opacity-0">
+          {/* Always shown on touch screens. A click between the buttons goes to the row. */}
+          <span className="pointer-events-none absolute inset-y-1 right-row-end flex gap-(--row-slot-gap) group-hover/menu-item:opacity-100 group-has-data-popup-open/menu-item:opacity-100 group-has-[:focus-visible]/menu-item:opacity-100 [@media(hover:hover)]:opacity-0">
             <DropdownMenu>
               <DropdownMenuTrigger
                 aria-label={t.sidebar.more}
-                className="flex w-8 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring data-popup-open:bg-sidebar-accent data-popup-open:text-sidebar-accent-foreground"
+                className="pointer-events-auto flex w-6 items-center justify-center rounded-xs text-muted-foreground outline-none hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring data-popup-open:bg-sidebar-accent data-popup-open:text-sidebar-accent-foreground pointer-coarse:w-8"
               >
                 <EllipsisIcon className="size-[18px]" />
               </DropdownMenuTrigger>
-              {/* As a conversation's menu: no focus back to the button, which would take it from the name's field. */}
+              {/* Returning focus to the button would take it from the name field. */}
               <DropdownMenuContent align="start" finalFocus={false}>
                 <DropdownMenuItem onClick={() => setDraft(name)}>
                   <PencilIcon />
@@ -328,24 +316,20 @@ export function ProjectGroup({
                 onOpen(true)
                 if (isMobile) setOpenMobile(false)
               }}
-              className="flex w-8 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring"
+              className="pointer-events-auto flex w-6 items-center justify-center rounded-xs text-muted-foreground outline-none hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring pointer-coarse:w-8"
             >
               <ComposeIcon className="size-4" />
             </a>
           </span>
         </div>
-        {/* Its conversations under it, their names set in to the project's name's column by their own padding, so
-            a row's highlight spans the sidebar as the project's does; a little room after them. An empty project
-            says so in their place, fading in as the last row moved out fades away. */}
-        {/* Gone at once as the project is picked up (hidden), not folded away a commit later: dnd-kit measures the row
-            as the drag starts, and a fold that follows leaves it holding its open height, the others making room
-            for all of it while the row carried is one line, and the lower ones pushed out of the list's box. */}
+        {/* Names line up with the project's through their own padding, so row highlights span the sidebar. */}
+        {/* Hidden at once on pick-up, not a commit later: dnd-kit measures the row as the drag starts, and an open
+            height would push the lower rows out of the list. */}
         <CollapsibleContent
           className={cn(FOLD, held && "hidden transition-none")}
         >
-          {/* The rows' gap above the first one too, as between any two rows. The room after the list is inside the
-              panel, not on it: the panel's own padding would hold its height above zero until it unmounts, and the
-              list below would jump by that much at the end. */}
+          {/* pb-1.5 is inside the panel: the panel's own padding would keep it above zero height until it unmounts,
+              and the list below would jump. */}
           <ul className="flex min-w-0 flex-col gap-0.5 pt-0.5 pb-1.5 group-data-[collapsible=icon]:hidden">
             {!lists.loaded(project) ? (
               <li className="flex h-8 items-center justify-center">
@@ -367,10 +351,7 @@ export function ProjectGroup({
   )
 }
 
-/** A project's conversations: the first five, and five more for each Show more under them;
- * and the one whose page is open, after them, while it is further down, so the page open is always in the
- * list, with Show more only while some are still unlisted. In the project's panel, which unmounts as the project
- * shuts, so an opened project lists five again. */
+/** Five conversations, five more per Show more, plus the open one if further down. Reopening lists five again. */
 function ProjectRows({
   project,
   reading,
@@ -378,17 +359,17 @@ function ProjectRows({
   children,
 }: {
   project: string
-  reading: number // the index of the conversation whose page is open, or -1
+  reading: number // index of the conversation whose page is open, or -1
   lists: Lists
   children: ReactNode
 }) {
   const t = useT()
   const [limit, setLimit] = useState(PROJECT_PAGE)
   const rows = Children.toArray(children)
-  const more = lists.more(project) // the runtime has conversations beyond those given
-  // The one whose page is open, listed after the first five while it is further down; no Show more for it alone.
+  const more = lists.more(project) // the runtime has more beyond those given
+  // The open conversation alone doesn't get a Show more.
   const appended = reading >= limit
-  // Show more opens the room for its rows on a dropped row's curve, the lists below moving down with it.
+  // Show more opens room for its rows on the drop curve.
   const grown = useRef<{ list: HTMLElement; from: number } | null>(null)
   useLayoutEffect(() => {
     const { list, from } = grown.current ?? {}
@@ -422,8 +403,7 @@ function ProjectRows({
               onClick={(event) => {
                 const list = event.currentTarget.closest("ul")
                 if (list) grown.current = { list, from: list.offsetHeight }
-                // The next page from the runtime, only when those loaded cannot fill the longer list: a list opened
-                // again lists five of those it has, and shows the rest first.
+                // Fetch only when the loaded rows can't fill the longer list; a reopened project already has them.
                 if (more && rows.length < limit + PROJECT_PAGE)
                   lists.load(project)
                 setLimit((n) => n + PROJECT_PAGE)

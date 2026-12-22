@@ -1,43 +1,41 @@
-// What the agent remembers for the user (runtime/src/computer_use/memory): the rules the main agent saved as the user
-// steered its work, and the page's routes to list, edit, forget and put them back (memory/routes.py). The page keeps
-// one list of them, which the conversation's lines and the settings page both show and change.
+// Rules the main agent saved from the user's steering (runtime memory/routes.py). One list on the page, shown and
+// changed by the conversation and the settings.
 
 import { request } from "@/lib/api"
 import { store } from "@/lib/store"
 import { openSettings } from "@/lib/settings"
 
-/** What taught it: a message sent while work ran, a declined step's reason, a takeover, or anything else said. */
+/** What taught the rule: a steering message, a decline's reason, a takeover, or anything else said. */
 type MemoryKind = "steer" | "decline" | "takeover" | "said"
 
 export type Memory = {
   id: string
-  project: string | null // the project whose conversations it is told to; null: the user's own, told everywhere
-  text: string // the rule itself
+  project: string | null // null for the user's own, given everywhere
+  text: string
   why: string
-  applies: string // when it applies: the kind of task, app or site
+  applies: string // the kind of task, app or site
   source: { thread: string; run: string; kind: MemoryKind }
   created: number
   updated: number
-  uses: number // tasks it was handed over with: kept for a later cleanup, not shown
+  uses: number // tasks handed over with it; kept for a later cleanup, not shown
   last_used: number | null
 }
 
-/** What the user can change of one. */
 export type MemoryEdit = Partial<Pick<Memory, "text" | "why" | "applies">>
 
-/** What a run's remember call saved, as its reply shows it: the rule as given, and its id from the result. */
+/** A rule from a remember call, with its id from the result. */
 export type Remembered = { id: string; text: string }
 
 const path = (id: string) => `/api/memory/${encodeURIComponent(id)}`
 
 const memoryApi = {
-  // The user's own and every project's, oldest first. Views filter by project after loading this shared list.
+  // The user's own and every project's, oldest first; views filter by project.
   list: () => request<Memory[]>("/api/memory"),
   edit: (id: string, edit: MemoryEdit) =>
     request<Memory>(path(id), { method: "PATCH", body: JSON.stringify(edit) }),
   forget: (id: string) =>
     request<{ deleted: string }>(path(id), { method: "DELETE" }),
-  // One forgotten a moment ago, back as it was (復原).
+  // Restores a just-forgotten rule (復原).
   restore: (memory: Memory) =>
     request<Memory>(path(memory.id), {
       method: "PUT",
@@ -47,9 +45,9 @@ const memoryApi = {
 
 type Store = {
   list: Memory[] | null // null until first loaded
-  failed: boolean // the last load failed
+  failed: boolean
   loading: boolean
-  forgotten: ReadonlyMap<string, Memory> // forgotten on this page, by id, as they were: 復原 puts them back
+  forgotten: ReadonlyMap<string, Memory> // by id, for 復原
 }
 
 const memories = store<Store>({
@@ -58,12 +56,11 @@ const memories = store<Store>({
   loading: false,
   forgotten: new Map(),
 })
-// Newest first, as the lists show them.
 const newestFirst = (list: Memory[]) =>
   list.toSorted((a, b) => b.created - a.created)
 let loading: Promise<void> | null = null
 
-/** Loads the list again; one load at a time, which every caller meanwhile waits for. */
+/** One load at a time; callers meanwhile wait for it. */
 export function loadMemories(): Promise<void> {
   if (loading) return loading
   memories.set({ ...memories.get(), loading: true })
@@ -91,7 +88,7 @@ export async function editMemory(id: string, edit: MemoryEdit) {
   })
 }
 
-/** Forgets one, kept on the page to put back. */
+/** Kept on the page so it can be restored. */
 export async function forgetMemory(id: string) {
   const now = memories.get()
   const memory = now.list?.find((each) => each.id === id)
@@ -122,8 +119,7 @@ export async function restoreMemory(id: string) {
   })
 }
 
-/** Forgets the user's own, past putting back; each project's are kept. Loaded again after, as some may have gone
- * before one failed. */
+/** Permanently forgets the user's own rules, not projects'. Reloads after, since some may be gone even on failure. */
 export async function forgetPersonalMemories() {
   const personal = (memories.get().list ?? []).filter(
     (memory) => memory.project === null
@@ -136,8 +132,7 @@ export async function forgetPersonalMemories() {
   }
 }
 
-// A project's rules, opened from its menu or from a line in the conversation: which project (null: shut) and the rule
-// to show. The dialog lives beside the settings, outside the sidebar's sheet on a phone.
+// A project's rules dialog (project null when closed). It lives beside the settings, outside a phone's sidebar sheet.
 type OpenedProjectMemory = {
   project: string | null
   item: string | null
@@ -156,7 +151,7 @@ export function openProjectMemory(
 
 export const useOpenedProjectMemory = projectMemory.use
 
-/** Opens a rule where it is kept: a project's in that project's rules, the user's own in the settings. */
+/** A project's rule opens in its project's rules, the user's own in the settings. */
 export function openMemory(id: string) {
   const project = memories.get().list?.find((each) => each.id === id)?.project
   if (project) openProjectMemory(project, id)

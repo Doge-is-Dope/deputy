@@ -24,7 +24,7 @@ export function Permissions({
   const { approvals, commands } = useChoices()
   function choose(next: Approvals) {
     setApprovals(next)
-    // A run that ended meanwhile turns it away: the next message brings it.
+    // A run that ended meanwhile rejects this. The next message carries the choice anyway.
     for (const { run } of status?.running ?? [])
       api.setApprovals(run, next).catch(() => {})
   }
@@ -39,7 +39,7 @@ export function Permissions({
         >
           <Rows>
             {APPROVALS.map((option) => {
-              // Each named, then what it does in a muted line under it: the two lines in py-2 make 56, a one-line row's height.
+              // A label, then what it does in a muted line below: two lines in py-2 make 56px, a one-line row's height.
               const mode = t.settings.approvalModes[option]
               return (
                 <label
@@ -57,9 +57,8 @@ export function Permissions({
                       {mode.description}
                     </span>
                   </span>
-                  {/* Named by its row's words: the radio is not a native input, so the row's label does not name it.
-                  Chosen, it fills as its dot grows in, and the one left empties as its dot shrinks away; with motion
-                  reduced, the dot only fades. */}
+                  {/* Labelled by its row's text, since the radio isn't a native input. Selected, it fills as its dot
+                  grows in; the one left empties as its dot shrinks. */}
                   <Radio.Root
                     value={option}
                     aria-labelledby={`${id}-${option}`}
@@ -77,7 +76,7 @@ export function Permissions({
       {status?.desktops.some((each) => each.windows_tools) && !offline && (
         <Group title={t.settings.windows}>
           <Rows>
-            {/* Named, then what it does in a muted line under it, as the approval modes are. */}
+            {/* The label, then what it does in a muted line below it, like the approval modes. */}
             <label className="flex min-h-14 cursor-pointer items-center gap-6 py-2">
               <span className="flex-1">
                 <span id={`${id}-commands`} className="block">

@@ -1,4 +1,4 @@
 #!/bin/sh
-# The eval's command line, from anywhere: eval/ev run excel-sort word-zh, eval/ev report, ... (see README.md)
+# Runs the eval's command line from any folder, e.g. `eval/ev run excel-sort word-zh` or `eval/ev report` (README.md).
 here=$(cd "$(dirname "$0")" && pwd)
 exec "$here/../runtime/.venv/bin/python" "$here/eval.py" "$@"

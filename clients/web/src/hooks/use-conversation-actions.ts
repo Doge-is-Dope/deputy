@@ -21,7 +21,7 @@ import { sentWith, type Attachment } from "@/lib/attachments"
 import { currentChoices } from "@/lib/choices"
 import { t, useT } from "@/lib/i18n"
 
-// What a 404 means depends on the action: one that continues a conversation, unless it says otherwise.
+// A 404's message depends on the action; the default fits continuing a conversation.
 function explain(error: unknown, missing = t().home.cantContinue): string {
   if (error instanceof ApiError && error.status === 409)
     return error.reason === "conversation"
@@ -32,7 +32,7 @@ function explain(error: unknown, missing = t().home.cantContinue): string {
   return t().home.offline
 }
 
-/** Conversation operations and their transient state; page layout and other conversations' notifications stay outside. */
+/** Conversation operations and their transient state. */
 export function useConversationActions({
   thread,
   project,
@@ -46,9 +46,9 @@ export function useConversationActions({
   refreshConversations,
 }: {
   thread: string | null
-  project: string | null // the project whose home is open: a new conversation begins in it
+  project: string | null // a new conversation starts in it
   status: Status | null
-  shown: string | null // the computer the live view shows, by id
+  shown: string | null
   liveOpen: boolean
   open: (thread: string | null) => void
   showLive: (focus?: boolean, desktop?: string) => void
@@ -60,7 +60,7 @@ export function useConversationActions({
   const input = useRef<HTMLTextAreaElement>(null)
   const working = thread === null ? null : runningOf(status, { thread })
   const current = working?.run ?? null
-  // The step any log of the session in progress waits to have approved: its turn's or a task's.
+  // The step awaiting approval in any of the session's logs, the turn's or a task's.
   const approval = approvalFor(
     status,
     working
@@ -68,17 +68,15 @@ export function useConversationActions({
       : []
   )
 
-  // The run started last from here and what was sent to it, drawn at once, before its log or the conversation's list
-  // has it.
+  // The run last started here, shown before its log or the list has it.
   const [started, setStarted] = useState<{
     run: string
     thread: string
     goal: string
   } | null>(null)
 
-  // Messages appear immediately. One queued, until status lists it queued, or its run ends. One that steers the
-  // session, until its run ends: read, it is in the run's log a moment after the status says so, and the turn draws it
-  // from the log once it has it (RunThread), so it never goes missing in between.
+  // Shown at once. A queued message is kept until the status lists it or its run ends; a steering one until its run
+  // ends, since the log has it a moment after the status says it was read (RunThread).
   const [justSent, setJustSent] = useState<
     { run: string; message: Pending; queued: boolean }[]
   >([])
@@ -96,8 +94,7 @@ export function useConversationActions({
     runningOf(status, { run: each.run }) !== null
   if (status && !justSent.every(stillShown))
     setJustSent(justSent.filter(stillShown))
-  // What was sent to steer the session, which the conversation shows where it goes, and what waits for it to end,
-  // which the composer shows. Kept while the same, so the turn they are shown in is not drawn again on every keystroke.
+  // Steering (shown in place) and queued (shown by the composer). Kept while unchanged, so no redraw per keystroke.
   const shownSteering = working?.pending
   const shownQueued = working?.queued
   const steering = useMemo(() => {
@@ -123,9 +120,8 @@ export function useConversationActions({
   )
 
   /**
-   * Runs an API action and returns null on failure. Shows errors unless `ignore` matches;
-   * `missing` supplies the 404 message. Always refreshes status, whose revision brings the lists along when runs
-   * change; `conversations` refreshes them too, for project writes, which it does not count.
+   * Null on failure. Shows errors unless `ignore` matches; `missing` is the 404 message. Always refreshes the status,
+   * whose revision refreshes the lists; `conversations` refreshes them directly for project writes.
    */
   async function act<T>(
     action: () => Promise<T>,
@@ -150,8 +146,7 @@ export function useConversationActions({
     return result
   }
 
-  // A new conversation opens with a composer of its own in place of the one its first message was sent from: it takes
-  // the focus over, so the focus stays in the composer after sending.
+  // A new conversation gets a new composer; focus follows it after sending.
   const refocus = useRef<string | null>(null)
   useEffect(() => {
     if (refocus.current === null || refocus.current !== thread) return
@@ -159,8 +154,7 @@ export function useConversationActions({
     input.current?.focus()
   }, [thread])
 
-  // `queue`: while the session works, the message waits for it to end rather than steering it. `computers`: the saved
-  // computers it names, by id.
+  // `queue`: wait for the session to end instead of steering it. `computers`: saved computers named, by id.
   async function start(
     goal: string,
     queue = false,
@@ -182,7 +176,7 @@ export function useConversationActions({
     )
     if (!sent) return false
     const message = sent.message
-    // Files go with a run's opening message only: shown with it at once, as its words are.
+    // Files go only with a run's opening message and show at once, like its text.
     if (!message) sentWith(sent.id, attachments)
     // The draft clearing and the new bubble show in the same paint.
     flushSync(() => {
@@ -205,7 +199,7 @@ export function useConversationActions({
     if (current && thread) return act(() => api.stop(thread))
   }
 
-  // A queued message the session started the next one with meanwhile is in the conversation already, which is no news.
+  // A queued message that already started the next session gives a 409 that is no news.
   async function withdraw(message: Pending) {
     if (current === null) return
     await act(() => api.withdraw(current, message.id), {
@@ -214,7 +208,7 @@ export function useConversationActions({
     setJustSent((list) => list.filter((each) => each.message.id !== message.id))
   }
 
-  // True once deleted, for the sidebar to bring its row back if not.
+  // On false the sidebar brings the row back.
   async function remove(conversation: string) {
     const deleted = await act(() => api.deleteConversation(conversation), {
       missing: say.home.deleted,
@@ -235,10 +229,17 @@ export function useConversationActions({
     })
   }
 
-  // The project once made (or the viewer's by that name already), renamed, or deleted; null if not.
+  async function star(conversation: string, starred: boolean) {
+    const done = await act(() => api.starConversation(conversation, starred), {
+      missing: say.home.deleted,
+    })
+    return done !== null
+  }
+
+  // Each returns the project, or null on failure.
   async function createProject(name: string) {
     const project = await act(() => api.createProject(name))
-    await refreshConversations() // listed before a conversation goes into it
+    await refreshConversations() // so it is listed before a conversation goes into it
     return project
   }
 
@@ -252,8 +253,7 @@ export function useConversationActions({
     return act(() => api.deleteProject(project), { conversations: true })
   }
 
-  // The live view presents control failures itself; only skipping a takeover reports one, in a notice. The computer
-  // the live view shows, unless another is named.
+  // The live view shows control failures itself; only skipping a takeover reports one in a notice.
   async function setControl(owner: Owner, desktop = shown) {
     if (desktop === null) return false
     if (owner === "user") showLive(false, desktop)
@@ -266,15 +266,14 @@ export function useConversationActions({
     }
   }
 
-  // A task asks from its own log, so the wait is matched to this conversation's session by any of its logs; another
-  // computer may wait first, for another conversation.
+  // Matched by any of the session's logs, since a task asks from its own; another computer may be waiting first.
   const asked =
     waitingsOf(status).find(
       (each): each is Extract<Waiting, { for: "takeover" }> =>
         each.for === "takeover" && sessionOf(status, each.run)?.run === current
     ) ?? null
   const [taken, setTaken] = useState<string | null>(null)
-  // Seen once the live view shows the computer that asks, not another.
+  // The request counts as seen once the live view shows the computer that asks.
   if (asked && liveOpen && shown === asked.desktop && taken !== asked.id)
     setTaken(asked.id)
   const asking = asked !== null && taken !== asked.id ? asked : null
@@ -286,7 +285,7 @@ export function useConversationActions({
       showError(say.composer.takeover.skipFailed)
   }
 
-  // A step answered elsewhere disappears on refresh without reporting a conflict as an error.
+  // A step answered elsewhere just disappears on refresh; the conflict is no error.
   async function answer(decision: Decision, note: string) {
     if (!approval) return false
     const { id, desktop } = approval
@@ -313,6 +312,7 @@ export function useConversationActions({
     remove,
     rename,
     move,
+    star,
     createProject,
     renameProject,
     deleteProject,

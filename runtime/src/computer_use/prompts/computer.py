@@ -1,4 +1,4 @@
-"""The computer-use agent's instructions, what the main agent is told of it, and the runtime's notes in its tasks."""
+"""The computer-use agent's instructions, the main agent's description of it, and runtime notes in its tasks."""
 
 from computer_use.computers import OS
 from computer_use.prompts import notes
@@ -41,8 +41,8 @@ message alone does not prove completion. Once the result is verified, finish wit
 be verified, say what remains uncertain. Unless a rule above requires stopping, try reasonable permitted alternatives \
 before reporting a blocker.
 """
-# Each system's name and its line on the shell, in RULES.
-DESKTOPS = {  # by OS
+# Each OS's display name and shell rule line, for RULES.
+DESKTOPS = {
     "windows": ("Windows", "- You may use the Run dialog (win+r), Command Prompt or PowerShell when appropriate for the task.\n"),
     "linux": ("Linux", "- You may use a terminal when appropriate for the task.\n"),
 }
@@ -58,7 +58,6 @@ They return text; the screen follows before your next step.
 
 
 def system_prompt(browser: bool, os: OS = "windows") -> str:
-    """The instructions for a desktop running `os`, with the browser part when its tools are offered."""
     desktop, shell = DESKTOPS[os]
     rules = RULES.format(desktop=desktop, shell=shell)
     return rules + BROWSER if browser else rules
@@ -69,12 +68,13 @@ ABOUT = (
     "or work in its apps, files or browser. Do not work out answers it "
     "should read off the screen. Brief it with outcomes, not clicks, and name an app only if the user did. When it "
     "ends, the runtime reports how it stopped, its final message, its actions and a screenshot taken after it "
-    "stopped: check the work from these, and say you cannot tell what they do not show."
+    "stopped: check the work from these, and say you cannot tell what they do not show. It can send the user files "
+    "from the computer; the runtime lists their links with its result."
 )
 
 
 def stopped(reason: str, max_steps: int, max_declines: int) -> str:
-    """Why the runtime stopped one of its tasks, for the main agent: its own ways, or those of every agent's task."""
+    """Why the runtime stopped a task: this agent's own reasons, then the shared ones."""
     own = {
         "stuck": "the runtime stopped it: its last actions did not change the screen",
         "disconnected": "the runtime stopped it: the desktop did not reconnect in time",
@@ -84,13 +84,13 @@ def stopped(reason: str, max_steps: int, max_declines: int) -> str:
     return own.get(reason) or notes.stopped(reason, max_steps)
 
 
-# A task's first screen, after its opening; and the screen the main agent gets once the task has stopped.
+# Captions for a task's first screen and for the one the main agent gets once it stops.
 FIRST_SCREEN = "This is the current screen."
 LAST_SCREEN = "The screen now, after the computer-use agent stopped."
 
 
 def typed_on(number: int) -> str:
-    """An earlier screen the main agent gets with a task's result, from before an action that typed text."""
+    """Caption for a screen from before a text-entry action, sent with a task's result."""
     return (
         f"Earlier screen before action {number}, which included text entry. Historical evidence only; it does not "
         "show the final state."
@@ -98,23 +98,20 @@ def typed_on(number: int) -> str:
 
 
 def user_had_control(seconds: float) -> str:
-    """Why the screen may have changed while the task waited: the user had the desktop."""
     return f"The user had control for {seconds:.0f} seconds and may have changed the screen."
 
 
 def disconnected_for(desktop: str, seconds: float) -> str:
-    """Why the screen may have changed while the task waited: the desktop was gone."""
     return f"{desktop} was disconnected for {seconds:.0f} seconds; the screen may have changed."
 
 
-# What to do with the fresh screen that comes after either.
+# Sent with the fresh screen after a takeover or reconnect (DECIDE_AGAIN), or after browser calls (SCREEN_NOW).
 DECIDE_AGAIN = "This is the current screen; decide the next step from it."
 SCREEN_NOW = "The screen now, after the browser calls."
 
 
 def declined(note: str | None) -> str:
-    """What the agent hears, after "Not executed: ", when the user declined a step that needs approval, with what they
-    said, if anything."""
+    """Follows "Not executed: " when the user declined a step."""
     said = f" What the user said: {note}" if note else ""
     return (
         "the user declined this step. Do not retry it, or reach the same result another way, unless the user asks you "
@@ -122,7 +119,7 @@ def declined(note: str | None) -> str:
     )
 
 
-# What the agent hears when a step that needs approval did not run for another reason, after "Not executed: ".
+# These follow "Not executed: " when a step did not run for other reasons.
 TOOK_CONTROL = (
     "the user took the desktop to handle this step themselves. When you get the screen back, check it: if the step "
     "is done, do not do it again; if it is still needed, ask again."
@@ -136,55 +133,62 @@ UNEXPLAINED = "say in consequence what this step will do, to whom or where, and 
 
 
 def held_for(seconds: float) -> str:
-    """How long something has gone on, roughly, for the agent to judge whether to wait."""
+    """Roughly how long something has gone on, so the agent can judge whether to wait."""
     seconds = max(0, round(seconds))
     if seconds < 90:
         return f"{seconds} s"
     return f"{round(seconds / 60)} min"
 
 
-# What the main agent hears when a desktop task cannot start: the facts only, for it to decide what to do.
+# Why a desktop task can't start. Only facts, so the main agent decides what to do.
 def computer_in_use(id: str, seconds: float) -> str:
     return f"task {id} of this conversation has been using the computer for {held_for(seconds)}. Nothing was done."
 
 
 def desktop_offline(detail: str) -> str:
-    """When the desktop is down as a task would start; a task waits for one that drops while it works
-    (middleware.desktop)."""
-    return f"the computer is not connected ({detail}). Nothing was done."
+    """A desktop that drops mid-task is waited for instead (middleware.desktop)."""
+    return f"the computer is not connected ({notes.clause(detail)}). Nothing was done."
 
 
 def no_such_computer(id: str) -> str:
-    """When a task's hand-over names a computer the user has not saved."""
     return f"there is no saved computer {id!r}. Nothing was done."
 
 
-# When a task would start with no computer saved.
-NO_COMPUTER = "the user has saved no computer; they add one in Settings, under Computers. Nothing was done."
+def no_computer(can_create: bool) -> str:
+    """`can_create`: this runtime can make a Linux computer now (create_linux_computer)."""
+    created = "you can create a Linux computer with create_linux_computer, or " if can_create else ""
+    return (f"the user has no computer that can connect now; {created}they add one in Settings, under Computers. "
+            "Nothing was done.")
 
 
 def listed_computers(computers: list[tuple[str, str, str]]) -> str:
-    """The user's computers, by (name, id, system), for the main agent to name one in a computer task. Only what
-    changes with the list itself, so it is told again only when the user saves or removes a computer."""
+    """Holds only what changes with the list, so it is resent only when the user saves or removes a computer."""
+    if not computers:
+        return "The user has no computer that can connect now."
     lines = "\n".join(f"- {name}: id {id}, {system}" for name, id, system in computers)
     return f"The user's computers. A computer task works on the one it names; one not connected connects first.\n{lines}"
 
 
+def computer_created(name: str, id: str) -> str:
+    return f"Created {name}, id {id}: a fresh Linux computer, started when a task names it."
+
+
+def not_created(why: str) -> str:
+    return f"Not created: {notes.clause(why)}."
+
+
 def several_computers(computers: list[tuple[str, str]]) -> str:
-    """When a task would start, naming no computer, while the user has saved several: by (name, id)."""
     named = ", ".join(f"{name} (id {id})" for name, id in computers)
     return f"the user has saved several computers ({named}) and none was named. Nothing was done."
 
 
 def desktop_busy(seconds: float | None) -> str:
-    """When another conversation has the desktop; for how long, when its lock says."""
     if seconds is None:
         return "another conversation is using the computer. Nothing was done."
     return f"another conversation has been using the computer for {held_for(seconds)}. Nothing was done."
 
 
 def computers_named(computers: list[tuple[str, str]]) -> str:
-    """After a message that names saved computers, by (name, id): which they are. A fact: the main agent judges whether
-    the work needs a computer, and which."""
+    """Only the fact; the main agent decides whether the work needs a computer, and which."""
     named = ", ".join(f"{name} (id {id})" for name, id in computers)
     return f"The user's message names these saved computers: {named}."

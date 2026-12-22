@@ -57,6 +57,12 @@ describe("opened", () => {
     expect(keys(panel)).toEqual([keyOf(sent("a.png"))])
   })
 
+  it("keeps separate tabs for named copies of one file", () => {
+    const a = sent("a.png")
+    const b = { ...a, name: "b.png" }
+    expect(panelWith(a, b).files.map((tab) => tab.source)).toEqual([a, b])
+  })
+
   it("only shows a tab that is open already", () => {
     const once = opened(opened(CLOSED, sent("a.png")), sent("b.png"))
     const twice = opened(once, sent("a.png"))

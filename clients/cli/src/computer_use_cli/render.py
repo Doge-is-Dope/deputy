@@ -1,16 +1,14 @@
-"""A run's events as lines on the terminal, as they come."""
+"""Render a run's events as terminal lines."""
 
 import json
 
-# The fields every input action carries for approval; a confirm event says what they asked.
+# Approval fields that every input action carries. The confirm event shows what they asked, so action lines omit them.
 CONFIRM_FIELDS = ("needs_confirmation", "consequence")
-# How the user answered a step awaiting approval.
 DECIDED = {"approved": "Approved.", "declined": "Declined", "took_control": "You took the desktop to do it yourself."}
 MAIN = "main"
 
 
 def shown_args(args: dict) -> dict:
-    """An action's arguments as people read them: without the approval fields and those left empty."""
     shown = {key: value for key, value in args.items() if key not in CONFIRM_FIELDS and value is not None}
     if isinstance(shown.get("actions"), list):
         shown["actions"] = [
@@ -21,7 +19,7 @@ def shown_args(args: dict) -> dict:
 
 
 def asked(args: dict) -> str:
-    """The main agent's question, its recommended option marked; a next message answers it."""
+    """The main agent's question with its recommended option marked. The user answers in the next message."""
     multiple = args.get("multiple")
     options = [
         f"  {n}. {option['label']}{' (recommended)' if n == 1 and not multiple else ''}: {option['reason']}"
@@ -31,7 +29,7 @@ def asked(args: dict) -> str:
 
 
 def line(event: dict) -> str | None:
-    """What the terminal shows of one event, or None for one it does not show."""
+    """The terminal text for one event, or None if the event is not shown."""
     main = event.get("agent") == MAIN
     match event.get("type"):
         case "note":

@@ -1,13 +1,6 @@
-"""Cross-process desktop ownership, run locks and pending approvals.
-
-Agent and live-view input obey the same control file. Ownership changes between
-actions under ControlFile.locked, then releases held keys and buttons. Only the
-user returns control to the agent.
-
-Each desktop has its own (desktops.py). Its RunLock allows one task on it across
-all processes, such as the web page's server and the eval's (eval/README.md). Its
-ApprovalFile holds one pending call for the user to answer, from the web page or
-the command line."""
+"""Per-desktop files shared by every process (desktops.py): who has control (agent and live-view input obey it), the
+run lock allowing one task across processes (such as the eval's, eval/README.md), and the one step awaiting the
+user's approval. Only the user returns control to the agent."""
 
 import asyncio
 import contextlib
@@ -28,9 +21,9 @@ from computer_use.files.local import atomic_write
 Owner = Literal["agent", "user"]
 Decision = Literal["approve", "reject"]
 POLL_SECONDS = 1.0
-# How often a wait for the user's approval looks for their answer: the approved step goes out this soon after.
+# An approved step goes out within this time.
 APPROVAL_POLL_SECONDS = 0.25
-# How often a wait for the control lock tries again; an action holds it for a second or so, a held key up to 10 s.
+# An action holds the control lock for a second or so, a held key up to 10 s.
 LOCK_POLL_SECONDS = 0.01
 
 logger = logging.getLogger(__name__)
@@ -58,7 +51,7 @@ class ControlSyncError(ComputerError):
 
 
 class ControlFile:
-    """Who has the desktop, in a file so every server sharing it sees the same owner."""
+    """Who has the desktop, in a file every server sharing it reads."""
 
     def __init__(self, path: Path):
         self.path = path
@@ -66,7 +59,7 @@ class ControlFile:
     def read(self) -> ControlState:
         try:
             return ControlState(**json.loads(self.path.read_text()))
-        except FileNotFoundError:  # never switched: the agent's since the start of time
+        except FileNotFoundError:  # never switched: the agent has had it from the start
             return ControlState("agent", 0.0)
 
     def write(self, owner: Owner, reason: str = "") -> ControlState:
@@ -76,20 +69,19 @@ class ControlFile:
 
     @contextlib.asynccontextmanager
     async def locked(self) -> AsyncIterator[ControlState]:
-        """Who has control, kept so until the block ends, across processes: the agent sends an action inside it,
-        and a handover waits until that action is sent."""
+        """Who has control, fixed everywhere until the block ends; actions go inside it, so handovers wait for them."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.with_suffix(".lock").open("a") as file:  # closing it lets go of the lock
             while True:
                 try:
                     fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     break
-                except BlockingIOError:  # waited for here, so the event loop keeps running and a stop gets through
+                except BlockingIOError:  # poll, so the event loop runs and a stop gets through
                     await asyncio.sleep(LOCK_POLL_SECONDS)
             yield self.read()
 
     async def wait_for_agent(self) -> float | None:
-        """Wait until the agent has the desktop; how long since the user took it, or None if the agent had it."""
+        """Waits until the agent has the desktop. Returns how long ago the user took it, or None if it never left."""
         state = self.read()
         if state.allows_input("agent"):
             return None
@@ -100,23 +92,21 @@ class ControlFile:
 
 @dataclass(frozen=True)
 class Approval:
-    """A step the agent asked the user to approve, and their answer once they give it. `id` is the tool call's, so an
-    answer can only ever approve the call it was asked for."""
+    """A step awaiting approval, and the answer; `id` is the tool call's, so an answer approves only that call."""
 
     id: str
     run: str
     tool: str
     consequence: str  # what the step will do, in the agent's words
-    screenshot: str | None  # the screen it decided from, its target marked: a file in the run's folder
+    screenshot: str | None  # media file: the screen the step was decided from, target marked
     since: float
     decision: Decision | None = None
     note: str = ""
-    by: str = ""  # where they answered: "web" or "cli"
+    by: str = ""  # "web" or "cli"
 
 
 class ApprovalFile:
-    """A desktop's step waiting for the user's approval, at most one: one task has the desktop and runs one tool call at
-    a time. A file in the data directory, like control, so every server sharing the desktop sees the same one."""
+    """The desktop's step awaiting approval, in a file every server reads. One at most: one task, one call at a time."""
 
     def __init__(self, path: Path):
         self.path = path
@@ -131,17 +121,16 @@ class ApprovalFile:
         atomic_write(self.path, json.dumps(asdict(approval)).encode())
 
     def pending(self, run: str | None) -> Approval | None:
-        """The step awaiting an answer, if it belongs to `run`, the one that has the desktop: a run that crashed while
-        asking leaves its file behind, and no answer can reach it."""
+        """The step awaiting an answer, if `run` (the desktop's run) asked it. A crashed run's file gets no answer."""
         approval = self.read()
         if approval is None or approval.decision is not None or approval.run != run:
             return None
         return approval
 
     def decide(self, id: str, decision: Decision, note: str = "", by: str = "") -> bool:
-        """Answer the step `id` once; False when it is not the one awaiting an answer, or already has one."""
+        """Answers step `id`, once. False if it isn't awaiting an answer."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.with_suffix(".lock").open("a") as file:  # the web page and the command line may answer at once
+        with self.path.with_suffix(".lock").open("a") as file:  # the page and the CLI may answer at once
             fcntl.flock(file, fcntl.LOCK_EX)
             approval = self.read()
             if approval is None or approval.id != id or approval.decision is not None:
@@ -155,8 +144,8 @@ class ApprovalFile:
             self.path.unlink(missing_ok=True)
 
     async def wait(self, id: str, control: Control) -> Approval | None:
-        """Block until the user answers the step `id`; None if they take the desktop instead, which answers it too.
-        Nothing but an answer approves: no answer waits for ever, and a request gone missing reads as a rejection."""
+        """Blocks until the user answers step `id`, or None if they take the desktop instead. Only an answer approves:
+        with no answer it waits forever, and a missing request reads as a rejection."""
         while True:
             if control.read().owner == "user":
                 return None
@@ -169,8 +158,7 @@ class ApprovalFile:
 
 
 async def hand_over(control: Control, computer: Computer, owner: Owner, reason: str) -> ControlState:
-    """Give the desktop to owner once the action in flight is sent, then let go of every key and button still down:
-    after a takeover the agent sends nothing more, and neither side keeps what the other held down."""
+    """Hands the desktop to `owner` after the action in flight, then releases all keys and buttons held."""
     async with control.locked() as current:
         if owner == "user" and current.owner == "user":
             return current
@@ -189,8 +177,7 @@ async def hand_over(control: Control, computer: Computer, owner: Owner, reason: 
 
 
 async def release_input(control: Control, computer: Computer, owner: Owner) -> None:
-    """Let go of every key and button still down while owner has the desktop: what a run left down when it ends, or
-    what the user held when the live view closed."""
+    """Releases all keys and buttons still down if `owner` has the desktop: after a run, or the live view, ends."""
     async with control.locked() as state:
         if state.owner == owner:
             await let_go(computer)
@@ -199,12 +186,12 @@ async def release_input(control: Control, computer: Computer, owner: Owner) -> N
 async def let_go(computer: Computer) -> None:
     try:
         await computer.release_all()
-    except ComputerError as error:  # e.g. the display is gone: nothing is held there, and control changes anyway
+    except ComputerError as error:  # e.g. the display is gone, so nothing is held; control changes anyway
         logger.warning("could not let go of held keys and buttons: %s", error)
 
 
 class DesktopBusy(RuntimeError):
-    """Another run has the desktop: `run` is its id, None while it is starting; `since` when it took it, if known."""
+    """Another run has the desktop. `run` is None while it starts; `since` is when it took it, if known."""
 
     def __init__(self, run: str | None, since: float | None = None):
         super().__init__(f"another run has the desktop: {run or 'one that is starting'}")
@@ -213,23 +200,20 @@ class DesktopBusy(RuntimeError):
 
 
 class RunLock:
-    """Cross-process lock held only while a run uses the desktop.
-
-    The kernel releases it on process exit, including crashes. The file records the
-    run and PID so other processes can show which run has the desktop, and tell a crashed holder's file apart."""
+    """Cross-process lock held while a run uses the desktop; the kernel releases it on exit, crashes included. The file
+    names the run and pid so others can show who has it and spot a crashed holder's file."""
 
     def __init__(self, path: Path):
         self.path = path
         self._file: TextIO | None = None
-        self._since = 0.0  # when it was taken
+        self._since = 0.0
 
     @property
     def held(self) -> bool:
         return self._file is not None
 
     def acquire(self, run: str | None = None) -> None:
-        """Take the desktop for run (named later, with `name`, when its log does not exist yet), or raise DesktopBusy
-        naming the run that has it."""
+        """Takes the desktop for `run`, or raises DesktopBusy. A run without a log yet is named later with `name`."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
         file = open(os.open(self.path, os.O_RDWR | os.O_CREAT, 0o644), "r+", encoding="utf-8")
         try:
@@ -245,7 +229,7 @@ class RunLock:
 
     def release(self) -> None:
         self._file.truncate(0)
-        self._file.close()  # closing it lets go of the lock
+        self._file.close()  # releases the lock
         self._file = None
 
     def __enter__(self) -> "RunLock":
@@ -265,10 +249,8 @@ class RunLock:
         self._file.flush()
 
     def holder(self) -> dict | None:
-        """The run that has the desktop, as {"run", "pid", "since"} ("run" missing while it starts), or None when it is
-        free.
-        Reads the file without taking the lock, so asking never makes a run that is starting find the desktop busy.
-        A write empties the file before it fills it, so an empty read is tried once more."""
+        """{"run", "pid", "since"} of the holder ("run" missing while it starts), or None. Read without the lock so a
+        starting run never finds it busy; writes empty the file first, so an empty read is retried once."""
         for _ in range(2):
             try:
                 text = self.path.read_text(encoding="utf-8")
@@ -284,7 +266,7 @@ class RunLock:
 
 
 def _running(pid) -> bool:
-    """Whether a process is still running: the file of a run that crashed still names it."""
+    """Whether a process still runs; a crashed run's file still names its pid."""
     if not isinstance(pid, int):
         return False
     try:

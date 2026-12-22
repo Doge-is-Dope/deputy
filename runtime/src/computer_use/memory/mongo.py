@@ -10,7 +10,7 @@ from computer_use.memory import MEMORY_ID, Memory, Source, updated_fields
 from computer_use.users import user_id
 
 NO_ID = {"_id": 0}
-# Unique keys first; storage.mongo.connect makes them.
+# Unique keys first. storage.mongo.connect creates them.
 INDEXES = {"memories": [(["user", "id"], {"unique": True}), (["user", "created"], {})]}
 
 
@@ -59,5 +59,5 @@ def read(doc: dict) -> Memory:
 
 
 def _of(user: str, **fields) -> dict:
-    """A query for a user's memories; ValueError for a malformed id."""
+    """Raises ValueError for a malformed user id."""
     return {"user": user_id(user), **fields}

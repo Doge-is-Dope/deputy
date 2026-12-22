@@ -1,9 +1,6 @@
 import { useEffect, useState } from "react"
 
-/**
- * Whether something shown is still on screen: from when it shows until its way out (`ms`) is over. Returns that, and
- * whether it is on its way out; shown again meanwhile, it stays.
- */
+/** Returns [on screen until its `ms` exit ends, on its way out]. Reopening mid-exit keeps it. */
 export function usePresence(open: boolean, ms: number) {
   const [mounted, setMounted] = useState(open)
   if (open && !mounted) setMounted(true)

@@ -1,6 +1,5 @@
-"""Control a Windows RDP session: FreeRDP draws it in a window on an X display, which X11Computer drives.
-
-Text goes through FreeRDP's Unicode pipe; the rest is the X display's, with FreeRDP's own key names and pointer moves."""
+"""Controls a Windows RDP session that FreeRDP draws in a window on an X display. Text goes through FreeRDP's Unicode
+pipe; other input through the X display (X11Computer)."""
 
 import asyncio
 import contextlib
@@ -14,35 +13,37 @@ from pathlib import Path
 
 from Xlib import XK, X
 
-from computer_use.computers import ComputerError, Point, Status
-from computer_use.computers.x11 import KEYSYMS as X11_KEYSYMS, X11Computer, moved
+from computer_use.computers import CERTIFICATE_CHANGED, SIGN_IN_REFUSED, UNREACHABLE, ComputerError, Point, Status
+from computer_use.computers.x11 import KEYSYMS as X11_KEYSYMS, NotAnswering, X11Computer, moved
 
 XK.load_keysym_group("xkb")  # ISO_Left_Tab, for Tab (KEYSYMS)
 
 SESSION_CLASS = "rdp-session"  # the WM_CLASS rdp-session.sh gives xfreerdp's window
+# FreeRDP's error when the computer's certificate is not the one first trusted.
+CERTIFICATE_ERROR = "ERRCONNECT_TLS_CONNECT_FAILED"
 
-# Keysyms without text on these keys (rdp-session.sh): FreeRDP would send Escape, Tab and Delete as characters.
+# Text-free keysyms rdp-session.sh maps to these keys; otherwise FreeRDP sends Escape, Tab and Delete as characters.
 KEYSYMS = {**X11_KEYSYMS, "esc": "Cancel", "tab": "ISO_Left_Tab", "delete": "Select"}
 
 TEXT_TIMEOUT_SECONDS = 3
 # FreeRDP reads the text pipe 63 bytes at a time; 15 characters never take more.
 TEXT_CHUNK_CHARACTERS = 15
-# FreeRDP sends a press and a release per UTF-16 unit, 5 ms apart. Faster garbles text: Windows queues 100 key events,
-# and when the network delivers more at once, later characters replace earlier ones.
+# FreeRDP sends a press and release per UTF-16 unit, 5 ms apart. Faster garbles text: Windows queues only 100 key
+# events, and when more arrive at once, later characters replace earlier ones.
 TEXT_KEY_EVENT_SECONDS = 0.005
 
 
 def settled(point: Point, here: Point | None) -> list[str]:
-    """Move to point so Windows registers it: over RDP it applies a pointer move only when the next one
-    arrives (measured with a drag selection box), so nudge one pixel aside and come back."""
+    """Moves to `point` and nudges a pixel aside and back: over RDP, Windows applies a move only when the next one
+    arrives (measured with a drag selection box)."""
     x, y = point
     aside = (x - 1 if x > 0 else x + 1, y)
     return [*moved(point, here), "sleep", "0.05", *moved(aside, point), "sleep", "0.05", *moved(point, aside)]
 
 
 def shows_session(window) -> bool:
-    """Whether a viewable window under `window` is the session's: xfreerdp maps it (WM_CLASS set by
-    rdp-session.sh) only once the session is up. Nothing under a window that is not viewable is viewable."""
+    """Whether a viewable window under `window` is the session's, which xfreerdp maps only once the session is up.
+    Windows that aren't viewable are skipped, since nothing under them is."""
     for child in window.query_tree().children:
         if child.get_attributes().map_state != X.IsViewable:
             continue
@@ -66,18 +67,21 @@ class RdpComputer(X11Computer):
         with contextlib.suppress(OSError):
             error = self.keyboard_pipe.with_name("rdp-signin-failed").read_text().strip()
             return Status(False, f"RDP session: SIGN-IN FAILED ({error}), not retrying: check the computer's user "
-                          "and password, then connect it again", final=True)
+                          "and password, then connect it again", final=True, reason=SIGN_IN_REFUSED)
         try:
-            up = shows_session(self._lasting().screen().root)
-        except Exception as error:  # e.g. the display restarted: reconnect on the next call
-            self._xtest = None
-            return Status(False, f"RDP session: DISCONNECTED ({type(error).__name__}: {error})")
+            up = await self._x(lambda display: shows_session(display.screen().root), "reading the windows failed")
+        except NotAnswering:  # it may answer again, but waiting is unlikely to help soon
+            return Status(False, "RDP session: DISCONNECTED (its display is not answering)", final=True,
+                          reason=UNREACHABLE)
+        except Exception as error:  # e.g. the display restarted; reconnect on the next call
+            return Status(False, f"RDP session: DISCONNECTED ({error})")
         if up:
             return Status(True, "RDP session: connected")
-        # Its last try did not connect: off, asleep, not at that address, or a changed certificate. It tries every 5 s.
+        # The last attempt failed (off, asleep, wrong address, changed certificate); rdp-session.sh retries every 5 s.
         with contextlib.suppress(OSError):
             error = self.keyboard_pipe.with_name("rdp-unreached").read_text().strip()
-            return Status(False, f"RDP session: DISCONNECTED ({error}): could not connect; retrying", final=True)
+            return Status(False, f"RDP session: DISCONNECTED ({error}): could not connect; retrying", final=True,
+                          reason=CERTIFICATE_CHANGED if error == CERTIFICATE_ERROR else UNREACHABLE)
         return Status(False, "RDP session: DISCONNECTED (no window)")
 
     async def type_text(self, text: str) -> None:
@@ -89,11 +93,11 @@ class RdpComputer(X11Computer):
                 for start in range(0, len(line), TEXT_CHUNK_CHARACTERS):
                     chunk = line[start:start + TEXT_CHUNK_CHARACTERS]
                     await self._unicode_chunk(chunk)
-                # FreeRDP has just read the last chunk: let it type that before Enter or the next action.
+                # Let FreeRDP type the last chunk before Enter or the next action.
                 await asyncio.sleep(0.05 + len(chunk.encode("utf-16-le")) * TEXT_KEY_EVENT_SECONDS)
 
     async def _unicode_chunk(self, text: str) -> None:
-        # Return once FreeRDP has read it, which it does after typing the chunk before.
+        # Return once FreeRDP has read it, which it does after typing the previous chunk.
         reader = None
         try:
             if not stat.S_ISFIFO(os.stat(self.keyboard_pipe).st_mode):

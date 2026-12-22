@@ -3,26 +3,24 @@ import { useEffect, useState } from "react"
 import { api, type Conversation, type SearchHit } from "@/lib/api"
 import { sureHits } from "@/lib/search"
 
-// Asked once typing pauses this long.
+// Typing pause before querying (ms).
 const PAUSE = 150
 
-/** The runtime's answer to a query, as far as its pages have been read. */
+/** As many pages as have been read. */
 type Answer = {
   words: string
   hits: SearchHit[]
-  next: string | null // the next page's cursor; null on the last
-  added: number // how many of the hits came with the latest page after the first
+  next: string | null // null on the last page
+  added: number // hits the latest page added (0 for the first)
 }
 const NONE: Answer = { words: "", hits: [], next: null, added: 0 }
 
-/** Searches all of the user's conversations by title and content, a page at a time.
- * `hits`: until the answer is in, those sure to be in it (sureHits), or the last answer while the query only grows,
- * so the list neither empties nor loses rows it gets back; null if there are none. Empty queries and failures give [].
- * `more` reads the next page, where there is one; `reading` while it does. `added` is how many of the last hits
- * came with that page, for their entrance. */
+/** Searches conversations by title and content, a page at a time. Until an answer arrives, `hits` holds sure hits
+ * (sureHits) or the last answer while the query only grows, so rows don't vanish and return. Null for none, [] for
+ * empty queries and failures. `added`: hits from the latest page, for their entrance. */
 export function useSearch(
   query: string,
-  conversations: Conversation[] // those loaded, matched by name meanwhile
+  conversations: Conversation[] // matched by name until the answer arrives
 ) {
   const words = query.trim()
   const [answer, setAnswer] = useState(NONE)
@@ -57,7 +55,6 @@ export function useSearch(
             .catch(() => ({ items: [], next: null })) // a page that fails ends the list
             .then((page) => {
               setReading(false)
-              // Not if the query moved on meanwhile.
               setAnswer((now) =>
                 now === answer
                   ? {
@@ -74,8 +71,8 @@ export function useSearch(
 
   if (!words) return { hits: [], more: null, reading: false, added: 0 }
   if (answered) return { hits: answer.hits, more, reading, added: answer.added }
-  // Typed further: the last answer holds all the next one can, so it stays until that one is in, rather than losing
-  // rows it cannot tell still match (a snippet shows one match only) and getting them back.
+  // Typing further: the last answer holds everything the next can, so it stays rather than dropping rows it can't
+  // recheck (a snippet shows one match).
   const further =
     answer.words !== "" &&
     words.toLocaleLowerCase().startsWith(answer.words.toLocaleLowerCase())

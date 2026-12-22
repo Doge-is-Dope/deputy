@@ -5,8 +5,8 @@ import { CloseIcon, WarningIcon } from "@/components/icons"
 import { Button } from "@/components/ui/button"
 import { useT } from "@/lib/i18n"
 
-/** A notice at the top of the window, in a toast.custom: what happened, with its icon, and one action to follow it
-    up when it has one. Equal-width surfaces keep the collapsed stack legible. */
+/** A notice at the top of the window, rendered with toast.custom: what happened, with its icon, and an optional
+    follow-up action. Equal-width surfaces keep the collapsed stack legible. */
 export function Notice({
   icon,
   text,
@@ -31,7 +31,7 @@ export function Notice({
         className="flex min-w-0 flex-1 items-center gap-2.5"
       >
         {icon}
-        {/* Wraps so the whole message reads; one line keeps the pill shape, as the 24 corner clamps to half its 44. */}
+        {/* Wraps so the whole message reads. One line keeps the pill shape: the 24px radius clamps to half of 44px. */}
         <span className="my-1.5 line-clamp-3 min-w-0 flex-1 break-words">
           {text}
         </span>
@@ -60,7 +60,7 @@ export function Notice({
   )
 }
 
-/** Shows a notice; one with the same `id` takes the place of the last. Its action and its close button dismiss it. */
+/** Shows a notice. One with the same `id` replaces the previous one. Its action and close button both dismiss it. */
 export function notify(
   notice: {
     icon: ReactNode
@@ -89,7 +89,7 @@ export function notify(
   )
 }
 
-/** Why what the user asked did not go through, as a notice with the others: one at a time, a new one in its place. */
+/** Shows why the user's request failed, as a notice. Only one shows at a time; a new one replaces it. */
 export function showError(text: string) {
   notify(
     {

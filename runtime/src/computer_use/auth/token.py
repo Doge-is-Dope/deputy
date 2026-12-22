@@ -1,7 +1,5 @@
-"""One shared token: whoever has it is the local user.
-
-The page cannot send a header with every request (an EventSource or an <img> sends none), so signing in puts the
-token itself in a cookie; the runtime keeps no session, and changing the token signs everyone out."""
+"""One shared token; whoever has it is the local user. Signing in puts it in a cookie, since an EventSource or an <img>
+can't send a header. Changing the token signs everyone out."""
 
 import hashlib
 import hmac
@@ -13,7 +11,7 @@ from starlette.routing import Route
 from computer_use.auth.base import LOCAL, Identity
 
 COOKIE = "cu_token"
-# As long as browsers keep a cookie.
+# The longest browsers keep a cookie.
 COOKIE_SECONDS = 400 * 24 * 3600
 
 

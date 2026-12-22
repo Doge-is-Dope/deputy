@@ -41,21 +41,21 @@ function DialogContent({
   const t = useT()
   return (
     <DialogPortal>
-      {/* Over another dialog too (one opened from the settings), so what it sits on dims behind it. */}
+      {/* Rendered over another dialog too (one opened from the settings), so what it sits on dims behind it. */}
       <DialogOverlay forceRender />
       <DialogPrimitive.Popup
         data-slot="dialog-content"
         className={cn(
           "fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 bg-popover p-4 text-sm text-popover-foreground ring-1 ring-foreground/10 duration-200 ease-(--ease-out) outline-none sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 motion-reduce:data-open:zoom-in-100 data-closed:animate-out data-closed:duration-150 data-closed:fade-out-0 data-closed:zoom-out-95 motion-reduce:data-closed:zoom-out-100",
-          // With a close button, concentric with its corner (12) 8px in: 20.
+          // With a close button, the radius is 20, concentric with the button's corner (12) 8px in.
           showCloseButton ? "rounded-2xl" : "rounded-xl",
           className
         )}
         {...props}
       >
         {children}
-        {/* 8px from the corner, so its icon's right edge is on the 16px column the dialog's words end on, and its middle
-            26px down, level with a title row of h-8 under pt-2.5 or a search field of h-13. */}
+        {/* 8px from the corner, so its icon's right edge is on the 16px column where the dialog's text ends, and its
+            center is 26px down, level with an h-8 title row under pt-2.5 or an h-13 search field. */}
         {showCloseButton && (
           <DialogPrimitive.Close
             data-slot="dialog-close"
@@ -76,7 +76,7 @@ function DialogContent({
   )
 }
 
-// At the type scale's 16/24, so a question that wraps keeps its lines apart.
+// On the type scale's 16/24, so a question that wraps keeps its lines apart.
 function DialogTitle({ className, ...props }: DialogPrimitive.Title.Props) {
   return (
     <DialogPrimitive.Title
@@ -87,9 +87,8 @@ function DialogTitle({ className, ...props }: DialogPrimitive.Title.Props) {
   )
 }
 
-/** Asks one thing: a title, what it needs under it, then Cancel and the one action at the right. It opens on the action
- * unless the caller focuses something else (a name to give). Cancel closes it; the action leaves closing to the caller,
- * which may keep it open (a name still empty). */
+/** Asks one thing: a title, what it needs, then Cancel and the action at the right. Focus starts on the action unless
+ * the caller moves it. The action leaves closing to the caller, which may keep it open (if a name is still empty). */
 function ActionDialog({
   open,
   onOpenChange,

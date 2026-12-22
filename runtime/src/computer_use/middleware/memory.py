@@ -1,7 +1,5 @@
-"""Memory for a LangChain agent: its tools, and its part of the system prompt.
-
-One per turn, with what the session recalled once as it began, so the system prompt stays the same while the session
-works and a model's cache of it holds."""
+"""Memory tools and system prompt section, one middleware per turn. Rules are recalled once per session, so the
+prompt and its cache stay the same throughout."""
 
 from collections.abc import Awaitable, Callable
 
@@ -16,8 +14,7 @@ from computer_use.prompts.memory import REMEMBER, handed, recalled
 
 
 class MemoryMiddleware(AgentMiddleware):
-    """`user`'s memory in a run of conversation `thread` in `project` (None for none): with `learn`, the agent may
-    remember and forget rules; it is `told` those the session recalled, if any."""
+    """With `learn`, the agent may remember and forget rules. `told` holds the rules the session recalled."""
 
     def __init__(
         self, store: MemoryStore, user: str, project: str | None, thread: str, run: str, *, learn: bool,
@@ -37,14 +34,13 @@ class MemoryMiddleware(AgentMiddleware):
 
 
 class UserMemory:
-    """`user`'s memory in a session of conversation `thread` in `project` (None for none), as they let it: with `learn`,
-    its main agent may remember and forget rules; with `use`, it is told those it has, recalled once as the session
-    begins, and hands tasks over with them (agent.handover.SessionMemory)."""
+    """A session's memory, as the user allows. With `learn`, the main agent may remember and forget rules. With `use`,
+    rules are recalled once, told to the main agent, and passed to tasks (agent.handover.SessionMemory)."""
 
     def __init__(self, store: MemoryStore, user: str, project: str | None, thread: str, *, learn: bool, use: bool):
         self.store, self.user, self.project, self.thread = store, user, project, thread
         self.learn, self.use = learn, use
-        self.memories: tuple[Memory, ...] = ()  # its own and the project's, oldest first
+        self.memories: tuple[Memory, ...] = ()  # personal and this project's, oldest first
 
     async def recall(self) -> bool:
         if self.use:
@@ -57,6 +53,6 @@ class UserMemory:
                                  told=recalled(self.memories))]
 
     async def hand(self, ids: list[str]) -> Handed:
-        taught = [memory for memory in self.memories if memory.id in ids]  # an id it was not told is passed over
+        taught = [memory for memory in self.memories if memory.id in ids]  # ignores ids the main agent wasn't told
         await self.store.used(self.user, [memory.id for memory in taught])
         return Handed(handed(taught), [{"id": memory.id, "text": memory.text} for memory in taught])

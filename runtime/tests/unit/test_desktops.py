@@ -1,12 +1,15 @@
-"""Saved desktops, several connected at once and shared by every process: with fake computers and a fake launcher; no
+"""Saved desktops, several connected at once and shared by every process: with fake computers and a fake rdp-session; no
 display or network is opened."""
 
 import asyncio
 import base64
 import contextlib
+import json
 import os
+import shutil
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -22,27 +25,32 @@ from computer_use.computers import ComputerError, Status
 from computer_use import desktops as desktops_module
 from computer_use.desktops import Desktops, wait_connected
 from computer_use.prompts.computer import computers_named
+from computer_use import server
 from computer_use.server import create_app
 from computer_use.storage import MAIN
-from computer_use.storage.desktops import DesktopSpec, SealError, Secrets
+from computer_use.storage.desktops import ADJECTIVES, ANIMALS, DesktopSpec, SealError, Secrets
 from conftest import FakeComputer, computer_use_result, logged, read_events, run_turn, task_folder, tool_call
 from conftest import use_script
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="sessions run in Linux containers")
 KEY = base64.urlsafe_b64encode(os.urandom(32)).decode()
-LINUX = DesktopSpec("lab", "Lab", "x11", ":7")
-OTHER_LINUX = DesktopSpec("lab2", "Lab two", "x11", ":8")
+LAB, LAB2 = "lab.example.test", "lab2.example.test"  # also the displays the fake rdp-session names
+LAB_PC = DesktopSpec("lab", "Lab", "rdp", LAB, username="sample-user")
+OTHER_PC = DesktopSpec("lab2", "Lab two", "rdp", LAB2, username="sample-user")
 OFFICE = DesktopSpec("office", "Office PC", "rdp", "pc.example.test", username="sample-user")
+PASSWORD = Secrets(password="sample-pass")
+TOOLS = "https://sample-token@pc.example.test:8443/" + "ab" * 32
 
-# A launcher that does what rdp-session.sh does for others to see: holds the lock, names a display, keeps the password.
-LAUNCHER = """#!/usr/bin/env python3
+# What rdp-session.sh does for others to see: holds the lock, names a display (its host here, so
+# each host gets a computer of its own), keeps the password.
+RDP_SESSION = """#!/usr/bin/env python3
 import fcntl, sys, time
 folder, host, user, domain = sys.argv[1:5]
 password = sys.stdin.readline().rstrip("\\n")
 lock = open(f"{folder}/session.lock", "w")
 fcntl.flock(lock, fcntl.LOCK_EX)
 open(f"{folder}/heard", "w").write("|".join([host, user, domain, password]))
-open(f"{folder}/display", "w").write(":42")
+open(f"{folder}/display", "w").write(host)
 time.sleep(60)
 """
 
@@ -54,9 +62,9 @@ def made():
 
 
 @pytest.fixture
-def launcher(tmp_path) -> Path:
+def rdp_session(tmp_path) -> Path:
     path = tmp_path / "rdp-session"
-    path.write_text(LAUNCHER)
+    path.write_text(RDP_SESSION)
     path.chmod(0o755)
     return path
 
@@ -66,16 +74,16 @@ def keyed(settings):
 
 
 @pytest.fixture
-async def desktops(settings, made, launcher):
+async def desktops(settings, made, rdp_session):
     def build(spec, folder):
         display = (folder / "display").read_text().strip()
         return made.setdefault(display, FakeComputer())
 
     built = Desktops(settings.sessions_dir, settings.data_dir / "desktops", build_stores(keyed(settings)).desktops, build,
-                     lambda secrets, control: secrets.tools_url or None, launcher=[str(launcher)])
+                     lambda secrets, control: secrets.tools_url or None, rdp_session=[str(rdp_session)])
     yield built
     for each in await built.connected():
-        await built.disconnect(each.spec.id)
+        await built.disconnect(each.user, each.spec.id)
     await built.close()
 
 
@@ -89,82 +97,113 @@ def ids(desktops: list) -> list[str]:
 
 
 async def test_with_nothing_connected_there_is_no_desktop(desktops):
-    assert await desktops.connected() == [] and await desktops.get("lab") is None
+    assert await desktops.connected() == [] and await desktops.get("local", "lab") is None
 
 
-async def test_a_linux_desktop_connects_by_its_display_and_every_process_finds_it(desktops, made):
-    await desktops.store.save("local", LINUX)
+async def test_a_desktop_connects_and_every_process_finds_it(desktops, made):
+    await desktops.store.save("local", LAB_PC, PASSWORD)
     desktop = await desktops.connect("local", "lab")
-    assert (desktop.spec.id, desktop.os) == ("lab", "linux")
+    assert (desktop.spec.id, desktop.os) == ("lab", "windows")
     await desktop.computer.press([["enter"]])
-    assert made[":7"].calls == [("press", [["enter"]])]
+    assert made[LAB].calls == [("press", [["enter"]])]
     assert ids(await other_process(desktops).connected()) == ["lab"]
 
 
 async def test_an_rdp_desktop_gets_its_password_on_stdin_and_others_find_the_session(settings, desktops):
-    await desktops.store.save("local", OFFICE, Secrets(password="sample pass", tools_url="https://host"))
+    await desktops.store.save("local", OFFICE, Secrets(password="sample pass", tools_url=TOOLS))
     desktop = await desktops.connect("local", "office")
-    folder = settings.sessions_dir / "office"
+    folder = settings.sessions_dir / "local" / "office"
     assert (folder / "heard").read_text() == "pc.example.test|sample-user||sample pass"
     assert "sample pass" not in (folder / "desktop.json").read_text()
-    assert (desktop.os, desktop.tools) == ("windows", "https://host")
+    assert (desktop.os, desktop.tools) == ("windows", TOOLS)
     assert ids(await other_process(desktops).connected()) == ["office"]
 
 
 async def test_desktops_stay_connected_side_by_side_until_each_is_disconnected(settings, desktops):
     await desktops.store.save("local", OFFICE, Secrets(password="sample-pass"))
-    await desktops.store.save("local", LINUX)
+    await desktops.store.save("local", LAB_PC, PASSWORD)
     await desktops.connect("local", "office")
     await desktops.connect("local", "lab")
     assert ids(await desktops.connected()) == ["lab", "office"]
-    await desktops.disconnect("office")
-    assert not (settings.sessions_dir / "office").exists()
+    await desktops.disconnect("local", "office")
+    assert not (settings.sessions_dir / "local" / "office").exists()
     assert ids(await desktops.connected()) == ["lab"]
 
 
-async def test_two_desktops_on_one_display_are_not_connected_together(desktops):
-    await desktops.store.save("local", LINUX)
-    await desktops.store.save("local", DesktopSpec("same", "Same screen", "x11", ":7"))
+BOB = "b" * 32  # another signed-in user, as auth names one
+
+
+async def test_two_users_desktops_of_one_id_stay_apart(settings, desktops):
+    await desktops.store.save("local", LAB_PC, PASSWORD)
+    await desktops.store.save(BOB, DesktopSpec("lab", "Bob's lab", "rdp", LAB2), PASSWORD)
+    mine = await desktops.connect("local", "lab")
+    mine.control.write("user", "taken over from web")
+    bobs = await desktops.connect(BOB, "lab")  # does not end the first user's session
+    assert [(each.user, each.spec.name) for each in await desktops.connected()] == [(BOB, "Bob's lab"), ("local", "Lab")]
+    assert (await desktops.get(BOB, "lab")).computer is bobs.computer
+    assert [each.spec.name for each in await desktops.connected_of(BOB)] == ["Bob's lab"]
+    assert bobs.control.read().owner == "agent"  # each keeps its own state
+    assert desktops.lock("local", "lab").path != desktops.lock(BOB, "lab").path
+    await desktops.disconnect(BOB, "lab")
+    assert await desktops.get(BOB, "lab") is None and (await desktops.get("local", "lab")).computer is mine.computer
+
+
+async def test_two_users_rdp_sessions_of_one_id_live_and_end_apart(settings, desktops):
+    for user in ("local", BOB):
+        await desktops.store.save(user, OFFICE, Secrets(password="sample-pass"))
+    await desktops.connect("local", "office")
+    with desktops.lock("local", "office"):  # the first user's run holds theirs; the other's stays free
+        await desktops.connect(BOB, "office")
+    alice_pid = int((settings.sessions_dir / "local" / "office" / "pid").read_text())
+    await desktops.disconnect(BOB, "office")
+    assert await desktops.delete(BOB, "office")
+    os.kill(alice_pid, 0)  # still running
+    assert [(each.user, each.spec.id) for each in await desktops.connected()] == [("local", "office")]
+
+
+async def test_a_session_folder_naming_another_desktop_is_ignored(settings, desktops):
+    await desktops.store.save("local", LAB_PC, PASSWORD)
     await desktops.connect("local", "lab")
-    with pytest.raises(ComputerError, match="Lab is connected to display :7"):
-        await desktops.connect("local", "same")
+    shutil.copytree(settings.sessions_dir / "local" / "lab", settings.sessions_dir / BOB / "other")
+    assert [(each.user, each.spec.id) for each in await other_process(desktops).connected()] == [("local", "lab")]
 
 
 async def test_a_desktop_keeps_its_control_across_its_sessions(desktops):
-    await desktops.store.save("local", LINUX)
+    await desktops.store.save("local", LAB_PC, PASSWORD)
     (await desktops.connect("local", "lab")).control.write("user", "taken over from web")
-    await desktops.disconnect("lab")
+    await desktops.disconnect("local", "lab")
     assert (await desktops.connect("local", "lab")).control.read().owner == "user"
 
 
-async def test_a_session_whose_launcher_died_is_not_connected(settings, desktops):
+async def test_a_session_whose_rdp_session_died_is_not_connected(settings, desktops):
     await desktops.store.save("local", OFFICE, Secrets(password="sample-pass"))
     await desktops.connect("local", "office")
-    os.killpg(int((settings.sessions_dir / "office" / "pid").read_text()), 9)
+    os.killpg(int((settings.sessions_dir / "local" / "office" / "pid").read_text()), 9)
     await asyncio.sleep(0.2)
     assert await other_process(desktops).connected() == []
 
 
 async def test_a_desktop_task_connects_the_only_saved_desktop_as_it_starts(settings, desktops, monkeypatch):
-    await desktops.store.save("local", LINUX)
+    await desktops.store.save("local", LAB_PC, PASSWORD)
     use_script(monkeypatch, [AIMessage(content="Opened.")])
     result = await run_turn(settings, "open the terminal", max_steps=5, desktops=desktops, computers=["lab"])
     assert result.reply == "Done."
     assert ids(await desktops.connected()) == ["lab"]
-    assert desktops.lock("lab").holder() is None
+    assert desktops.lock("local", "lab").holder() is None
+    assert not (desktops.state / "local" / "lab" / "used").exists()  # only a local desktop's use is kept
 
 
 async def test_a_hand_over_naming_no_such_desktop_is_refused_with_the_fact(desktops):
     refused = await DesktopPicker(desktops, "local").pick("nowhere")
     assert refused[1] == "disconnected" and "no saved computer 'nowhere'" in refused[0]
-    assert desktops.lock("nowhere").holder() is None
+    assert desktops.lock("local", "nowhere").holder() is None
 
 
 async def test_with_no_computer_saved_a_desktop_task_is_told_so(settings, desktops, monkeypatch):
     use_script(monkeypatch, [AIMessage(content="never asked")])
     result = await run_turn(settings, "open the terminal", max_steps=5, desktops=desktops)
     handed = computer_use_result(result)
-    assert handed["reason"] == "disconnected" and "the user has saved no computer" in handed["result"]
+    assert handed["reason"] == "disconnected" and "the user has no computer that can connect now" in handed["result"]
 
 
 @pytest.mark.parametrize("connected", [(), ("lab",), ("lab", "lab2")])
@@ -172,8 +211,8 @@ async def test_with_several_saved_and_none_named_a_desktop_task_is_told_which_th
     settings, desktops, monkeypatch, connected,
 ):
     # The runtime does not pick one, not even the only one connected: the agent names it.
-    for spec in (LINUX, OTHER_LINUX):
-        await desktops.store.save("local", spec)
+    for spec in (LAB_PC, OTHER_PC):
+        await desktops.store.save("local", spec, PASSWORD)
     for id in connected:
         await desktops.connect("local", id)
     use_script(monkeypatch, [AIMessage(content="never asked")])
@@ -184,19 +223,26 @@ async def test_with_several_saved_and_none_named_a_desktop_task_is_told_which_th
 
 
 @pytest.fixture
-async def api(settings, monkeypatch, made):
-    """The server, its desktops building fake computers; secrets sealed with a test key."""
-    async with served(settings, monkeypatch, made) as client:
+async def api(settings, monkeypatch, made, rdp_session):
+    """The server, its desktops building fake computers through the fake rdp-session; secrets sealed with a test key."""
+    async with served(settings, monkeypatch, made, rdp_session) as client:
         yield client
         for id in (await client.get("/api/desktops")).json()["connected"]:
             await client.post(f"/api/desktops/{id}/disconnect")
 
 
 @contextlib.asynccontextmanager
-async def served(settings, monkeypatch, made):
+async def served(settings, monkeypatch, made, rdp_session, key=True):
     monkeypatch.setattr(adapters, "build_computer", lambda spec, folder: made.setdefault(
         (folder / "display").read_text().strip(), FakeComputer()))
-    app = create_app(keyed(settings), max_steps=10)
+
+    def built(settings, store):
+        desktops = adapters.build_desktops(settings, store)
+        desktops.rdp_session = (str(rdp_session),)
+        return desktops
+
+    monkeypatch.setattr(server, "build_desktops", built)
+    app = create_app(keyed(settings) if key else settings, max_steps=10)
     async with app.router.lifespan_context(app), httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://localhost",
     ) as client:
@@ -218,14 +264,158 @@ async def test_the_api_saves_a_desktop_whose_password_never_comes_back(api):
         "name": "Office PC", "kind": "rdp", "address": "pc.example.test", "tools_url": "https://sample-token@host",
     })
     assert no_url.status_code == 400 and "sample-token" not in no_url.text
+    unsealable = await api.put("/api/desktops/office", content=json.dumps({**rdp("Office PC"), "password": "\ud800"}),
+                               headers={"Content-Type": "application/json"})  # escaped, as JSON may carry it
+    assert unsealable.status_code == 400 and unsealable.json()["reason"] == ""  # no code for an error with none
+    with_url = await api.put("/api/desktops/office", json={
+        "name": "Office PC", "kind": "rdp", "address": "pc.example.test", "username": "sample-user", "tools_url": TOOLS,
+    })
+    assert with_url.json()["tools_address"] == "pc.example.test:8443" and "sample-token" not in with_url.text
+
+
+async def test_the_api_creates_computers_under_ids_it_makes_naming_them_when_unnamed(api, monkeypatch):
+    async def create(**fields) -> dict:
+        created = await api.post("/api/desktops", json=fields)
+        assert created.status_code == 200, created.text
+        return created.json()
+
+    first = await create(kind="rdp", address="pc.example.test", username="sample-user", password="sample-pass")
+    second = await create(name=" ", kind="rdp", address="pc.example.test", password="sample-pass")
+    assert (first["name"], first["os"], first["has_password"]) == ("pc.example.test", "windows", True)
+    assert (second["name"], second["os"]) == ("pc.example.test 2", "windows") and second["id"] != first["id"]
+    # The OS follows the kind: a remote computer runs Windows, whatever the request says.
+    kept = (await api.put(f"/api/desktops/{second['id']}", json={"name": "Lab", "kind": "rdp",
+                                                               "address": "pc.example.test", "os": "linux"})).json()
+    assert (kept["os"], kept["has_password"], kept["reason"]) == ("windows", True, "")
+    # No local computer is created while the launcher is off.
+    refused = await api.post("/api/desktops", json={"name": "Linux", "kind": "local"})
+    assert (refused.status_code, refused.json()["reason"]) == (503, "launcher_off")
+    refused = await api.put("/api/desktops/linux", json={"name": "Linux", "kind": "local"})
+    assert (refused.status_code, refused.json()["reason"]) == (503, "launcher_off")
+
+    monkeypatch.setattr(desktops_module.Desktops, "local_on", lambda self: True)
+    monkeypatch.setattr(desktops_module, "MAX_LOCAL", 9)  # the limit is tested with the launcher's fake
+    # A local computer runs Linux, under a name the server picks or one given, numbered if taken.
+    made_here = [await create(name="Linux", kind="local") for _ in range(2)]
+    assert [(each["name"], each["os"]) for each in made_here] == [("Linux", "linux"), ("Linux 2", "linux")]
+    listed = (await api.get("/api/desktops")).json()["items"]
+    assert [(each["name"], each["address"], each["reason"]) for each in listed] == [
+        ("pc.example.test", "pc.example.test", ""), ("Lab", "pc.example.test", ""),
+        ("Linux", "", ""), ("Linux 2", "", ""),
+    ]
+    # A name typed for a computer is the user's: a taken one is refused, not numbered.
+    taken = await api.post("/api/desktops", json={"name": "Linux", "kind": "rdp", "address": "pc.example.test"})
+    assert (taken.status_code, taken.json()) == (400, {"error": "a computer named Linux is saved already",
+                                                       "reason": "name_taken"})
+    renamed = await api.put(f"/api/desktops/{listed[2]['id']}", json={"name": "Linux 2", "kind": "local"})
+    assert (renamed.status_code, renamed.json()["reason"]) == (400, "name_taken")
+    addressed = await api.post("/api/desktops", json={"name": "Lab", "kind": "local", "address": LAB})
+    assert addressed.status_code == 400 and "no address" in addressed.json()["error"]
+    # Only a saved Windows Tools URL sets the address shown for it.
+    shown = await api.put("/api/desktops/office", json={**rdp("Office PC"), "tools_address": "elsewhere.test:1"})
+    assert shown.json()["tools_address"] == ""
+    unnamed = await create(kind="local")
+    assert unnamed["name"] in {f"{adjective} {animal}" for adjective in ADJECTIVES for animal in ANIMALS}
+    secret = await api.post("/api/desktops", json={"kind": "local", "password": "sample-pass"})
+    assert secret.status_code == 400 and "no password" in secret.json()["error"]
+
+
+def save_display(settings, user: str) -> None:
+    """Adds an X display, as an earlier version saved one, to the user's computers."""
+    path = settings.data_dir / "users" / user / "desktops.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = json.loads(path.read_text()) if path.exists() else []
+    path.write_text(json.dumps([*rows, {
+        "id": "display", "name": "Display", "kind": "x11", "address": ":7", "username": "", "domain": "",
+    }]))
+
+
+async def test_a_local_computer_without_the_launcher_is_refused_with_its_reason(api, settings, made):
+    user = (await api.get("/api/session")).json()["id"]
+    store = build_stores(keyed(settings)).desktops
+    await store.save(user, DesktopSpec("linux", "Linux", "local", os="linux"))
+    assert [(each["id"], each["reason"]) for each in (await api.get("/api/desktops")).json()["items"]] \
+        == [("linux", "launcher_off")]
+    refused = await api.post("/api/desktops/linux/connect")
+    assert (refused.status_code, refused.json()["reason"]) == (503, "launcher_off")
+    assert made == {}
+
+
+async def test_a_display_saved_by_an_earlier_version_is_neither_listed_nor_connected(api, settings, made):
+    user = (await api.get("/api/session")).json()["id"]
+    await build_stores(keyed(settings)).desktops.save(user, OFFICE, PASSWORD)
+    save_display(settings, user)
+    assert [each["id"] for each in (await api.get("/api/desktops")).json()["items"]] == ["office"]
+    assert (await api.post("/api/desktops/display/connect")).status_code == 404
+    assert made == {}
+
+
+async def test_a_display_saved_by_an_earlier_version_is_not_offered_to_the_agent(settings, desktops, made):
+    await desktops.store.save("local", OFFICE, PASSWORD)
+    save_display(settings, "local")
+    assert [each.id for each in await desktops.usable("local")] == ["office"]
+    assert (await DesktopPicker(desktops, "local").pick(None)).id == "office"
+    assert (await DesktopPicker(desktops, "local").pick("display"))[1] == "disconnected"
+    assert made == {}
+
+
+async def test_a_secret_with_no_key_to_open_it_refuses_connecting_with_its_reason(
+    settings, monkeypatch, made, rdp_session,
+):
+    async with served(settings, monkeypatch, made, rdp_session, key=False) as api:
+        user = (await api.get("/api/session")).json()["id"]
+        await build_stores(keyed(settings)).desktops.save(user, OFFICE, PASSWORD)
+        refused = await api.post("/api/desktops/office/connect")
+        assert (refused.status_code, refused.json()["reason"]) == (503, "no_secret_key")
+
+
+async def test_a_desktop_without_a_saved_password_is_refused_with_its_reason(api):
+    await api.put("/api/desktops/office", json={"name": "Office PC", "kind": "rdp", "address": "pc.example.test"})
+    refused = await api.post("/api/desktops/office/connect")
+    assert (refused.status_code, refused.json()["reason"]) == (503, "no_password")
+
+
+async def test_a_session_started_before_computers_had_an_os_is_still_found(settings, desktops):
+    await desktops.store.save("local", OFFICE, PASSWORD)
+    await desktops.connect("local", "office")
+    path = settings.sessions_dir / "local" / "office" / "desktop.json"
+    spec = json.loads(path.read_text())["spec"]
+    del spec["os"], spec["tools_address"]
+    path.write_text(json.dumps({"spec": spec}))
+    found, = await other_process(desktops).connected()
+    assert (found.spec.id, found.os) == ("office", "windows")
+
+
+async def test_saving_a_secret_without_a_secret_key_is_refused_with_its_reason(
+    settings, monkeypatch, made, rdp_session,
+):
+    async with served(settings, monkeypatch, made, rdp_session, key=False) as api:
+        refused = await api.post("/api/desktops", json={**rdp("Office PC")})
+        assert (refused.status_code, refused.json()["reason"]) == (400, "no_secret_key")
+        assert "CU_SECRET_KEY" in refused.json()["error"]
+
+
+async def test_why_a_desktop_is_not_signed_in_reaches_the_page(api, made):
+    await api.put("/api/desktops/lab", json=rdp("Lab", LAB))
+    await api.post("/api/desktops/lab/connect")
+
+    async def refused():
+        return Status(False, "RDP session: SIGN-IN FAILED", final=True, reason="sign_in_refused")
+
+    made[LAB].status = refused
+    computer, = [each["computer"] for each in (await api.get("/api/status")).json()["desktops"]]
+    assert computer == {"connected": False, "detail": "RDP session: SIGN-IN FAILED", "final": True,
+                        "reason": "sign_in_refused"}
+    again = (await api.post("/api/desktops/lab/connect")).json()["status"]
+    assert (again["connected"], again["reason"]) == (False, "sign_in_refused")
 
 
 async def test_the_api_connects_desktops_side_by_side_and_status_lists_each(api, made):
-    for id, display in (("lab", ":7"), ("lab2", ":8")):
-        await api.put(f"/api/desktops/{id}", json={"name": id.title(), "kind": "x11", "address": display})
+    for id, host in (("lab", LAB), ("lab2", LAB2)):
+        await api.put(f"/api/desktops/{id}", json=rdp(id.title(), host))
         connected = await api.post(f"/api/desktops/{id}/connect")
         assert connected.status_code == 200 and connected.json()["status"]["connected"] is True
-    made[":8"].connected = False
+    made[LAB2].connected = False
     listed = (await api.get("/api/status")).json()["desktops"]
     assert [(each["id"], each["computer"]["connected"], each["control"]["owner"], each["active"]) for each in listed] \
         == [("lab", True, "agent", None), ("lab2", False, "agent", None)]
@@ -238,10 +428,17 @@ async def test_the_api_connects_desktops_side_by_side_and_status_lists_each(api,
     assert (await api.delete("/api/desktops/lab")).status_code == 200
 
 
-async def test_a_connected_desktop_is_its_owners_alone(settings, monkeypatch, made):
-    alice, bob = {"X-Forwarded-User": "alice@example.com"}, {"X-Forwarded-User": "bob@example.com"}
-    async with served(settings.model_copy(update={"auth": "proxy"}), monkeypatch, made) as api:
-        await api.put("/api/desktops/lab", json={"name": "Lab", "kind": "x11", "address": ":7"}, headers=alice)
+ALICE, BOB_SIGNED_IN = {"X-Forwarded-User": "alice@example.com"}, {"X-Forwarded-User": "bob@example.com"}
+
+
+def rdp(name: str, address: str = "pc.example.test") -> dict:
+    return {"name": name, "kind": "rdp", "address": address, "username": "sample-user", "password": "sample-pass"}
+
+
+async def test_a_connected_desktop_is_its_owners_alone(settings, monkeypatch, made, rdp_session):
+    alice, bob = ALICE, BOB_SIGNED_IN
+    async with served(settings.model_copy(update={"auth": "proxy"}), monkeypatch, made, rdp_session) as api:
+        await api.put("/api/desktops/lab", json=rdp("Lab"), headers=alice)
         assert (await api.post("/api/desktops/lab/connect", headers=alice)).status_code == 200
 
         assert (await api.get("/api/desktops", headers=bob)).json()["connected"] == []
@@ -250,14 +447,23 @@ async def test_a_connected_desktop_is_its_owners_alone(settings, monkeypatch, ma
         assert (await api.post("/api/desktops/lab/control", json={"owner": "user"}, headers=bob)).status_code == 404
         assert (await api.post("/api/desktops/lab/disconnect", headers=bob)).status_code == 404
 
+        # Bob saving a desktop of the same id reaches his own, never hers, and connecting it leaves hers connected.
+        await api.put("/api/desktops/lab", json=rdp("Bob lab"), headers=bob)
+        assert (await api.get("/api/desktops/lab/screen", headers=bob)).status_code == 404
+        assert (await api.post("/api/desktops/lab/control", json={"owner": "user"}, headers=bob)).status_code == 404
+        assert (await api.post("/api/desktops/lab/connect", headers=bob)).status_code == 200
+        assert (await api.post("/api/desktops/lab/control", json={"owner": "user"}, headers=bob)).status_code == 200
+
         mine, = (await api.get("/api/status", headers=alice)).json()["desktops"]
-        assert (mine["id"], mine["control"]["owner"]) == ("lab", "agent")
+        assert (mine["id"], mine["computer"]["connected"], mine["control"]["owner"]) == ("lab", True, "agent")
         assert (await api.post("/api/desktops/lab/disconnect", headers=alice)).status_code == 200
+        assert (await api.get("/api/desktops", headers=bob)).json()["connected"] == ["lab"]
+        assert (await api.post("/api/desktops/lab/disconnect", headers=bob)).status_code == 200
 
 
 async def test_the_api_does_not_connect_disconnect_or_delete_a_desktop_under_a_run(api, settings):
-    await api.put("/api/desktops/lab", json={"name": "Lab", "kind": "x11", "address": ":7"})
-    lock = Desktops(settings.sessions_dir, settings.data_dir / "desktops", None, None, None).lock("lab")
+    await api.put("/api/desktops/lab", json=rdp("Lab", LAB))
+    lock = Desktops(settings.sessions_dir, settings.data_dir / "desktops", None, None, None).lock("local", "lab")
     with lock as run:
         run.name("20261121-120000")
         refused = await api.post("/api/desktops/lab/connect")
@@ -280,15 +486,16 @@ async def test_a_message_may_name_saved_desktops_only(api):
 ], ids=["spaces", "truncation", "space-at-cutoff"])
 async def test_two_desktops_may_not_share_a_name(api, first, second, visible):
     def spec(name, address):
-        return {"name": name, "kind": "x11", "address": address}
+        return {"name": name, "kind": "rdp", "address": address}
 
-    created = await api.put("/api/desktops/lab", json=spec(first, ":7"))
+    created = await api.put("/api/desktops/lab", json=spec(first, LAB))
     assert created.status_code == 200 and created.json()["name"] == visible
-    refused = await api.put("/api/desktops/lab2", json=spec(second, ":8"))
-    assert (refused.status_code, refused.json()) == (400, {"error": f"a computer named {visible} is saved already"})
+    refused = await api.put("/api/desktops/lab2", json=spec(second, LAB2))
+    assert (refused.status_code, refused.json()) == (400, {"error": f"a computer named {visible} is saved already",
+                                                           "reason": "name_taken"})
     # Saving the same desktop still works with the displayed name or the original long input.
     for name in (visible, first):
-        assert (await api.put("/api/desktops/lab", json=spec(name, ":9"))).status_code == 200
+        assert (await api.put("/api/desktops/lab", json=spec(name, "lab3.example.test"))).status_code == 200
 
 
 async def test_connecting_again_starts_a_new_session_with_the_password_saved_since(settings, desktops):
@@ -296,7 +503,7 @@ async def test_connecting_again_starts_a_new_session_with_the_password_saved_sin
     await desktops.connect("local", "office")
     await desktops.store.save("local", OFFICE, Secrets(password="right"))  # the same desktop, as saved
     await desktops.connect("local", "office")
-    assert (settings.sessions_dir / "office" / "heard").read_text().endswith("|right")
+    assert (settings.sessions_dir / "local" / "office" / "heard").read_text().endswith("|right")
 
 
 async def test_a_password_that_does_not_open_leaves_the_desktop_connected(settings, desktops):
@@ -311,18 +518,18 @@ async def test_a_password_that_does_not_open_leaves_the_desktop_connected(settin
 
 
 async def test_a_windows_tools_url_that_no_longer_opens_leaves_the_desktop_without_tools(desktops):
-    await desktops.store.save("local", LINUX, Secrets(tools_url="https://host"))
+    await desktops.store.save("local", OFFICE, Secrets(password="sample-pass", tools_url=TOOLS))
 
     def broken(secrets, control):
         raise ValueError("not a Windows Tools URL")
 
     desktops.build_tools = broken
-    desktop = await desktops.connect("local", "lab")
+    desktop = await desktops.connect("local", "office")
     assert desktop.tools is None and (await desktop.computer.status()).connected
 
 
 async def test_a_hand_over_stopped_while_the_desktop_comes_up_lets_go_of_its_lock(desktops, monkeypatch):
-    await desktops.store.save("local", LINUX)
+    await desktops.store.save("local", LAB_PC, PASSWORD)
 
     async def stopped(desktop, seconds=0):
         raise asyncio.CancelledError
@@ -331,22 +538,22 @@ async def test_a_hand_over_stopped_while_the_desktop_comes_up_lets_go_of_its_loc
     resource = DesktopResource(desktops, "local", "lab")
     with pytest.raises(asyncio.CancelledError):
         await resource.acquire("20261121-120000")
-    assert desktops.lock("lab").holder() is None
+    assert desktops.lock("local", "lab").holder() is None
 
 
-def test_a_session_outlives_the_event_loop_that_started_it(settings, launcher):
+def test_a_session_outlives_the_event_loop_that_started_it(settings, rdp_session):
     store = build_stores(keyed(settings)).desktops
 
     async def connect_and_end():
         desktops = Desktops(settings.sessions_dir, settings.data_dir / "desktops", store,
                             lambda spec, folder: FakeComputer(), lambda secrets, control: None,
-                            launcher=[str(launcher)])
+                            rdp_session=[str(rdp_session)])
         await store.save("local", OFFICE, Secrets(password="sample-pass"))
         await desktops.connect("local", "office")
         await desktops.close()
 
     asyncio.run(connect_and_end())  # as a process that connected a desktop, then ended
-    pid = int((settings.sessions_dir / "office" / "pid").read_text())
+    pid = int((settings.sessions_dir / "local" / "office" / "pid").read_text())
     time.sleep(0.3)
     try:
         os.kill(pid, 0)  # still running
@@ -356,47 +563,47 @@ def test_a_session_outlives_the_event_loop_that_started_it(settings, launcher):
 
 @pytest.mark.parametrize("wanted", [None, "lab"])
 async def test_a_hand_over_to_a_connected_desktop_that_is_down_is_refused_at_once_naming_it(desktops, made, wanted):
-    await desktops.store.save("local", LINUX)
+    await desktops.store.save("local", LAB_PC, PASSWORD)
     await desktops.connect("local", "lab")
-    made[":7"].connected = False
+    made[LAB].connected = False
     resource = await DesktopPicker(desktops, "local").pick(wanted)
     started = time.monotonic()
     refused = await resource.acquire("20261121-120000")
     assert time.monotonic() - started < 1
     assert refused[1] == "disconnected" and "Lab: Test session: DISCONNECTED" in refused[0]
-    assert desktops.lock("lab").holder() is None
+    assert desktops.lock("local", "lab").holder() is None
 
 
 async def test_an_rdp_desktop_without_a_password_is_not_connected(settings, desktops):
     await desktops.store.save("local", OFFICE)
     with pytest.raises(ComputerError, match="no saved password"):
         await desktops.connect("local", "office")
-    assert not (settings.sessions_dir / "office").exists()
+    assert not (settings.sessions_dir / "local" / "office").exists()
 
 
 async def test_waiting_for_a_desktop_ends_at_once_when_waiting_will_not_help(desktops, made, monkeypatch):
-    await desktops.store.save("local", LINUX)
+    await desktops.store.save("local", LAB_PC, PASSWORD)
     desktop = await desktops.connect("local", "lab")
 
     async def gone():
-        return Status(False, "X display :7: unreachable", final=True)
+        return Status(False, "RDP session: DISCONNECTED", final=True)
 
-    monkeypatch.setattr(made[":7"], "status", gone)
+    monkeypatch.setattr(made[LAB], "status", gone)
     started = time.monotonic()
     status = await wait_connected(desktop)
-    assert time.monotonic() - started < 1 and status.detail == "X display :7: unreachable"
+    assert time.monotonic() - started < 1 and status.detail == "RDP session: DISCONNECTED"
 
 
 async def test_a_desktop_that_comes_up_is_given_time_to_draw(desktops, made, monkeypatch):
-    await desktops.store.save("local", LINUX)
+    await desktops.store.save("local", LAB_PC, PASSWORD)
     desktop = await desktops.connect("local", "lab")
-    made[":7"].connected = False
+    made[LAB].connected = False
     monkeypatch.setattr("computer_use.desktops.RECONNECT_SIGN_IN_SECONDS", 0.3)
     monkeypatch.setattr("computer_use.desktops.CONNECT_POLL_SECONDS", 0.05)
 
     async def comes_up():
         await asyncio.sleep(0.1)
-        made[":7"].connected = True
+        made[LAB].connected = True
 
     asyncio.get_running_loop().create_task(comes_up())
     started = time.monotonic()
@@ -413,7 +620,7 @@ async def test_a_path_that_is_no_computers_id_reaches_no_folder(api, settings):
 
 
 async def test_a_task_stopped_before_it_ever_ran_still_frees_its_desktop(settings, desktops, monkeypatch):
-    await desktops.store.save("local", LINUX)
+    await desktops.store.save("local", LAB_PC, PASSWORD)
     started = Background.start
 
     def start_then_stop(self, *args, **kwargs):
@@ -424,7 +631,7 @@ async def test_a_task_stopped_before_it_ever_ran_still_frees_its_desktop(setting
     monkeypatch.setattr(Background, "start", start_then_stop)
     use_script(monkeypatch, [AIMessage(content="never asked")])
     await run_turn(settings, "open the terminal", max_steps=5, desktops=desktops, computers=["lab"])
-    assert desktops.lock("lab").holder() is None
+    assert desktops.lock("local", "lab").holder() is None
 
 
 def handing(*calls: tuple[str, str]) -> AIMessage:
@@ -449,8 +656,8 @@ def told_computers(main_model) -> list[str]:
 async def test_with_several_saved_the_main_agent_hears_them_and_a_task_connects_the_one_it_names(
     settings, desktops, monkeypatch,
 ):
-    for spec in (LINUX, OTHER_LINUX):
-        await desktops.store.save("local", spec)
+    for spec in (LAB_PC, OTHER_PC):
+        await desktops.store.save("local", spec, PASSWORD)
     _, main_model = use_script(monkeypatch, [AIMessage(content="Opened.")],
                                main=[handing(("m1", "lab2")), AIMessage("Done.")])
     await run_turn(settings, "open the terminal on lab two", max_steps=5, desktops=desktops)
@@ -458,14 +665,14 @@ async def test_with_several_saved_the_main_agent_hears_them_and_a_task_connects_
     assert ids(await desktops.connected()) == ["lab2"]
     # Told once: connecting one changes nothing the list says.
     (told,) = told_computers(main_model)
-    assert "- Lab: id lab, linux" in told and "- Lab two: id lab2, linux" in told
+    assert "- Lab: id lab, windows" in told and "- Lab two: id lab2, windows" in told
     offered = next(tool for tool in main_model.bindings[0]["tools"] if tool.name == "start_task")
     assert "computer" in offered.tool_call_schema.model_json_schema()["properties"]
 
 
 async def test_tasks_on_different_desktops_run_side_by_side_and_one_desktop_runs_one(settings, desktops, monkeypatch):
-    for spec in (LINUX, OTHER_LINUX):
-        await desktops.store.save("local", spec)
+    for spec in (LAB_PC, OTHER_PC):
+        await desktops.store.save("local", spec, PASSWORD)
         await desktops.connect("local", spec.id)
     use_script(monkeypatch, [AIMessage(content="A"), AIMessage(content="B")],
                main=[handing(("m1", "lab"), ("m2", "lab2"), ("m3", "lab")), *[AIMessage("Done.")] * 3])
@@ -475,13 +682,13 @@ async def test_tasks_on_different_desktops_run_side_by_side_and_one_desktop_runs
     assert holds == ["lab", "lab2"]
     refused = [event for event in logged(result, "action", MAIN) if event.get("reason") == "computerInUse"]
     assert len(refused) == 1  # the second task for lab, while the first held it
-    assert desktops.lock("lab").holder() is None and desktops.lock("lab2").holder() is None
+    assert desktops.lock("local", "lab").holder() is None and desktops.lock("local", "lab2").holder() is None
 
 
 @pytest.mark.parametrize("named", ["nowhere", "Lab two"])  # no such id; a saved computer's name, which is not its id
 async def test_a_task_naming_no_saved_computer_is_refused_with_the_fact(settings, desktops, monkeypatch, named):
-    for spec in (LINUX, OTHER_LINUX):
-        await desktops.store.save("local", spec)
+    for spec in (LAB_PC, OTHER_PC):
+        await desktops.store.save("local", spec, PASSWORD)
     use_script(monkeypatch, [AIMessage(content="never asked")], main=[handing(("m1", named)), AIMessage("Done.")])
     result = await run_turn(settings, "open the terminal", max_steps=5, desktops=desktops)
     handed = computer_use_result(result)
@@ -489,8 +696,8 @@ async def test_a_task_naming_no_saved_computer_is_refused_with_the_fact(settings
 
 
 async def test_a_message_sent_while_the_run_works_says_which_desktops_it_names(settings, desktops, monkeypatch):
-    for spec in (LINUX, OTHER_LINUX):
-        await desktops.store.save("local", spec)
+    for spec in (LAB_PC, OTHER_PC):
+        await desktops.store.save("local", spec, PASSWORD)
     inbox = Inbox()
     inbox.put("@Lab two too", computers=["lab2", "gone"])  # sent as the run starts; "gone" was deleted since
     _, main_model = use_script(monkeypatch, [], main=[AIMessage("Sure.")])
@@ -501,36 +708,38 @@ async def test_a_message_sent_while_the_run_works_says_which_desktops_it_names(s
 
 
 async def test_deletion_checks_for_a_connection_created_since_the_last_poll(desktops):
-    await desktops.store.save("local", LINUX)
+    await desktops.store.save("local", LAB_PC, PASSWORD)
     observer = other_process(desktops)
     assert await observer.connected() == []
-    await desktops.connect("local", LINUX.id)
+    await desktops.connect("local", LAB_PC.id)
     with pytest.raises(ComputerError, match="disconnect it first"):
-        await observer.delete("local", LINUX.id)
-    assert await desktops.store.get("local", LINUX.id) == LINUX
+        await observer.delete("local", LAB_PC.id)
+    assert await desktops.store.get("local", LAB_PC.id) == replace(LAB_PC, has_password=True)
 
 
 async def test_a_deleted_computer_leaves_no_state_for_one_saved_later_with_its_id(desktops):
-    await desktops.store.save("local", LINUX)
+    await desktops.store.save("local", LAB_PC, PASSWORD)
     desktop = await desktops.connect("local", "lab")
     desktop.control.write("user", "taken over by web")
-    await desktops.disconnect("lab")
+    await desktops.disconnect("local", "lab")
     assert await desktops.delete("local", "lab")
-    await desktops.store.save("local", LINUX)
+    await desktops.store.save("local", LAB_PC, PASSWORD)
     assert (await desktops.connect("local", "lab")).control.read().owner == "agent"
 
 
 
-async def test_a_session_that_ignores_a_stop_is_killed_before_its_folder_goes(settings, desktops, launcher, monkeypatch):
-    launcher.write_text(LAUNCHER.replace("import fcntl, sys, time", "import fcntl, signal, sys, time\n"
-                                         "signal.signal(signal.SIGTERM, signal.SIG_IGN)"))
+async def test_a_session_that_ignores_a_stop_is_killed_before_its_folder_goes(
+    settings, desktops, rdp_session, monkeypatch,
+):
+    rdp_session.write_text(RDP_SESSION.replace("import fcntl, sys, time", "import fcntl, signal, sys, time\n"
+                                               "signal.signal(signal.SIGTERM, signal.SIG_IGN)"))
     monkeypatch.setattr(desktops_module, "STOP_SECONDS", 0.3)
     await desktops.store.save("local", OFFICE, Secrets(password="pw"))
     await desktops.connect("local", "office")
-    folder = settings.sessions_dir / "office"
+    folder = settings.sessions_dir / "local" / "office"
     pid = int((folder / "pid").read_text())
 
-    await desktops.disconnect("office")
+    await desktops.disconnect("local", "office")
 
     assert not folder.exists()
     with pytest.raises(ProcessLookupError):  # killed and reaped, not left running with nothing to find it by
@@ -542,7 +751,7 @@ async def test_a_desktop_connected_while_another_look_is_under_way_is_found(sett
     async with desktops._looking:  # a look under way, which read the folder before this session started
         connecting = asyncio.create_task(desktops.connect("local", "office"))
         deadline = time.monotonic() + 1
-        while not (settings.sessions_dir / "office" / "display").exists() and time.monotonic() < deadline:
+        while not (settings.sessions_dir / "local" / "office" / "display").exists() and time.monotonic() < deadline:
             await asyncio.sleep(0.02)
         await asyncio.sleep(0.3)
         desktops._looked = time.monotonic()  # as that look ends, its findings fresh but without the new session

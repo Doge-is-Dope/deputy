@@ -1,9 +1,6 @@
 import { useEffect, useState } from "react"
 
-/**
- * The time now in seconds, kept current every so often (each second unless said) while enabled: on the clock's whole
- * seconds, so every clock on the page turns over together.
- */
+/** Seconds, updated every `every` ms on whole seconds, so every clock on the page ticks together. */
 export function useNow(enabled: boolean, every = 1000) {
   const [now, setNow] = useState(() => Date.now() / 1000)
   useEffect(() => {

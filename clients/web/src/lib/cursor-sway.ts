@@ -1,7 +1,7 @@
 import { reducedMotion } from "@/lib/motion"
 
-// A pendulum about the pointer's tip: AMPLITUDE degrees either way, there and back in PERIOD seconds. It swings out
-// over SWING_IN ms and comes back upright over SETTLE ms, as the pointer slides to the agent's next spot.
+// A pendulum about the tip: AMPLITUDE degrees each way, a full swing per PERIOD seconds, while the pointer slides.
+// It swings out over SWING_IN ms and returns upright over SETTLE ms.
 const AMPLITUDE = 8
 const PERIOD = 1.6
 const SWING_IN = 600
@@ -9,16 +9,13 @@ const SETTLE = 160
 
 const easeOut = (x: number) => 1 - (1 - x) ** 3
 
-/**
- * Swings the element, the pointer with its tip at the origin, while `set(true)`: the tip stays on the point and only
- * the rest of the pointer moves. Reduced motion keeps it upright.
- */
+/** Swings the pointer about its tip (the origin) while `set(true)`. Reduced motion keeps it upright. */
 export function createCursorSway(element: HTMLElement) {
   let on = false
-  let level = 0 // the share of AMPLITUDE it swings at
-  let from = 0 // the level when it was last told to swing or settle
+  let level = 0 // fraction of AMPLITUDE
+  let from = 0 // level at the last swing or settle call
   let since = 0
-  let swung = 0 // seconds swung; stopped while it settles, so it comes back without a jerk
+  let swung = 0 // paused while settling, so it returns without a jerk
   let last = 0
   let frame = 0
   let visible = true
@@ -48,7 +45,7 @@ export function createCursorSway(element: HTMLElement) {
       cancelAnimationFrame(frame)
       frame = 0
     } else if (on || level > 0) {
-      // Resume from the last drawn position, leaving time spent hidden out of the swing.
+      // Time spent hidden doesn't count.
       const now = performance.now()
       since += now - last
       last = now

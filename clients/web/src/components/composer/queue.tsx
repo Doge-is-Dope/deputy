@@ -8,18 +8,15 @@ import { type Pending } from "@/lib/api"
 import { useT } from "@/lib/i18n"
 import { CARD_RADIUS as R } from "@/lib/liquid-glass"
 
-/**
- * What was queued while the run works (⌘/Ctrl+Enter), on a card tucked behind the composer's top edge: once the run
- * ends, the first starts the next and leaves it for the conversation; deleted before that, the agents never see it. It sinks behind the
- * composer while the composer asks something, as the question rises out of it, and comes back once that is answered.
- */
+/** Messages queued while the run works (⌘/Ctrl+Enter), on a card tucked behind the composer's top edge. When the run
+ * ends, the first starts the next run. The card sinks behind the composer while it asks a question. */
 export function Queue({
   messages,
   hidden,
   onWithdraw,
 }: {
   messages: Pending[]
-  hidden: boolean // the composer asks something, which is all it shows
+  hidden: boolean // the composer is asking a question
   onWithdraw?: (message: Pending) => void
 }) {
   const t = useT()
@@ -27,8 +24,7 @@ export function Queue({
   const [kept, setKept] = useState(messages)
   if (messages.length > 0 && messages !== kept) setKept(messages)
   const shut = hidden || messages.length === 0
-  // Once the lens is drawn, the card's rim bends what is under it as the scroll-to-latest button's does (its map in
-  // pieces, laid along the card at its size).
+  // The card's rim bends what is under it, using the lens map cut into pieces and stretched to fit.
   const lens = useLiquidGlass()
   const card = useRef<HTMLUListElement>(null)
   const [size, setSize] = useState<{ width: number; height: number }>()
@@ -44,9 +40,8 @@ export function Queue({
   }, [lens])
   const bent = lens && size && size.width > 2 * R && size.height > R
   return (
-    // Its room opens and folds as the question row's does, on the same curve, so as one comes the other goes and the
-    // conversation above hardly moves. The card's foot reaches under the composer (-mb-6, in the card's pb-7.5), and
-    // only there does it clip, so the card sinks into the composer and shows nowhere else.
+    // Folds on the question row's curve, so as one appears the other goes and the conversation barely moves. Only the
+    // card's foot under the composer (-mb-6, inside pb-7.5) is clipped, so it sinks into the composer.
     <div
       inert={shut}
       className={cn(
@@ -67,7 +62,7 @@ export function Queue({
               primitiveUnits="userSpaceOnUse"
               colorInterpolationFilters="sRGB"
             >
-              {/* No shift where no piece lies, then the corners, the top and the sides, each stretched along. */}
+              {/* Grey (no shift) where no piece lies, then the corners, top and sides, each stretched to fit. */}
               <feFlood
                 floodColor="rgb(128 128 128)"
                 floodOpacity={0.5}
@@ -136,10 +131,9 @@ export function Queue({
             </filter>
           </svg>
         )}
-        {/* What leaves goes first: sinking, its words fade in half the time; rising, it waits for the question's
-          words to fade. Transform and opacity only. Every icon sits 12px from the card's top, from the composer
-          and from the icon beside it (28px rows, 6px more at either end), its mark 12px from the sides. Frosted
-          enough that what passes under it blurs past reading, so its own words stand out (rounded-t-2xl is R). */}
+        {/* Whatever leaves goes first; only transform and opacity animate. Each icon sits 12px from the card's top,
+          the composer and its neighbour (28px rows plus 6px at each end). The frost blurs what passes under it past
+          reading (rounded-t-2xl is R). */}
         <ul
           ref={card}
           style={
@@ -160,7 +154,7 @@ export function Queue({
               className="flex h-7 items-center gap-2.5 pr-1.5 pl-2.5 text-sm"
             >
               <ClockIcon className="size-4 shrink-0 text-muted-foreground" />
-              {/* One line each, as a conversation's name is in the sidebar. */}
+              {/* One line each, like sidebar names. */}
               <span className="min-w-0 flex-1 truncate">{message.text}</span>
               {onWithdraw && (
                 <Button

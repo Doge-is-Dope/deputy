@@ -1,12 +1,12 @@
-// The app's icons, drawn in one style: a 24×24 grid, round caps and joins, and soft rounded corners. Strokes are in
-// screen pixels, not scaled with the icon (non-scaling strokes, index.css): 1.33 as drawn here, the line at
-// 20px, which the 20px icons keep, and 1.25 at 16px and under.
+// One style: a 24×24 grid, round caps and joins, soft corners. Strokes don't scale with the icon (index.css): 1.33px
+// as set here, 1.25px at 16px and under.
 import {
   useId,
   type ComponentProps,
   type ReactNode,
   type SVGProps,
 } from "react"
+import { cn } from "cn"
 
 type IconProps = SVGProps<SVGSVGElement>
 
@@ -39,33 +39,65 @@ export const MonitorIcon = (props: IconProps) => (
   </Icon>
 )
 
+/** New conversation: a pen across a square (16.5 wide, radius 4, like TerminalIcon's) open at its top right, where
+    the pen's round end reaches the corner. */
 export const ComposeIcon = (props: IconProps) => (
-  <Icon {...props}>
-    <path d="M11 4H7.5A3.5 3.5 0 0 0 4 7.5v9A3.5 3.5 0 0 0 7.5 20h9a3.5 3.5 0 0 0 3.5-3.5V13" />
-    <path d="M17.4 4.1a2.05 2.05 0 0 1 2.9 2.9l-7.2 7.2-3.6.9.9-3.6z" />
+  <Icon data-motion="compose" {...props}>
+    <path d="M10.5 3.75H7.75a4 4 0 0 0-4 4v8.5a4 4 0 0 0 4 4h8.5a4 4 0 0 0 4-4V13.5" />
+    <path
+      data-part="pen"
+      d="M17.33 4.13A1.8 1.8 0 0 1 19.87 6.67L11.95 14.59L8.56 15.44L9.41 12.05Z"
+    />
   </Icon>
 )
 
-// Searching the conversations (the sidebar's 搜尋, ⌘K), as SF Symbols' magnifyingglass.
+/** The web: a globe, its equator and one meridian. `turning`: three meridians 60° apart cross its face from left
+    to right, as the globe turns on its axis (index.css globe-turn), while a search is under way. */
+export const GlobeIcon = ({
+  turning = false,
+  ...props
+}: IconProps & { turning?: boolean }) => (
+  <Icon data-motion={turning ? "globe-turn" : undefined} {...props}>
+    <circle cx="12" cy="12" r="8.75" />
+    <path d="M3.25 12h17.5" />
+    {turning ? (
+      [0, 1, 2].map((index) => (
+        <path
+          key={index}
+          data-part="meridian"
+          d="M12 3.25a8.75 8.75 0 0 1 0 17.5"
+          style={{ animationDelay: `${index * -0.8}s` }}
+        />
+      ))
+    ) : (
+      <path d="M12 3.25c2.3 2.45 3.45 5.37 3.45 8.75S14.3 18.3 12 20.75C9.7 18.3 8.55 15.38 8.55 12S9.7 5.7 12 3.25Z" />
+    )}
+  </Icon>
+)
+
+// Search (the sidebar's 搜尋, ⌘K): a magnifying glass.
 export const SearchIcon = (props: IconProps) => (
-  <Icon {...props}>
-    <circle cx="10.25" cy="10.25" r="7.25" />
-    <path d="M15.4 15.4 20.75 20.75" />
+  <Icon data-motion="search" {...props}>
+    {/* Hover tilts it about the lens's center. */}
+    <g data-part="lens" style={{ transformOrigin: "10.25px 10.25px" }}>
+      <circle cx="10.25" cy="10.25" r="7.25" />
+      <path d="M15.4 15.4 20.75 20.75" />
+    </g>
   </Icon>
 )
 
-// A speech bubble: a circle of the status marks' size whose lower left curves out into a short tail.
+// A circle the size of the status marks, with a short tail curving out at its lower left.
 const BUBBLE =
   "M7.6 19.6A8.75 8.75 0 1 0 4.4 16.4c.1 1.4-.2 2.7-.8 3.9 1.4 0 2.9-.2 4-.7z"
 
-// A conversation in the search's list, as SF Symbols' message.
+// A conversation in the search's list.
 export const ChatIcon = (props: IconProps) => (
   <Icon {...props}>
     <path d={BUBBLE} />
   </Icon>
 )
 
-// What the main agent or a task asked, as SF Symbols' questionmark.circle.
+// A question from the main agent or a task: a question mark in a circle.
 export const QuestionIcon = (props: IconProps) => (
   <Icon {...props}>
     <circle cx="12" cy="12" r="8.75" />
@@ -73,8 +105,7 @@ export const QuestionIcon = (props: IconProps) => (
   </Icon>
 )
 
-// Who is signed in (the sidebar's account row), as SF Symbols' person.crop.circle: a head and shoulders in a circle
-// of the status marks' size.
+// The signed-in user: head and shoulders in a circle the size of the status marks.
 export const PersonIcon = (props: IconProps) => (
   <Icon {...props}>
     <circle cx="12" cy="12" r="8.75" />
@@ -83,10 +114,14 @@ export const PersonIcon = (props: IconProps) => (
   </Icon>
 )
 
+/** Settings: a gear of six soft lobes (one at the top) around a small hub, its edge 6.9 to 9.3 from the center. */
 export const GearIcon = (props: IconProps) => (
-  <Icon {...props}>
-    <path d="M9.18 5.19Q9.84 4.92 10.10 3.83L10.10 3.83Q10.37 2.74 11.97 2.74L12.03 2.74Q13.63 2.74 13.90 3.83L13.90 3.83Q14.16 4.92 14.82 5.19L14.82 5.19Q15.47 5.47 16.43 4.88L16.43 4.88Q17.39 4.30 18.52 5.43L18.57 5.48Q19.70 6.61 19.12 7.57L19.12 7.57Q18.53 8.53 18.81 9.18L18.81 9.18Q19.08 9.84 20.17 10.10L20.17 10.10Q21.26 10.37 21.26 11.97L21.26 12.03Q21.26 13.63 20.17 13.90L20.17 13.90Q19.08 14.16 18.81 14.82L18.81 14.82Q18.53 15.47 19.12 16.43L19.12 16.43Q19.70 17.39 18.57 18.52L18.52 18.57Q17.39 19.70 16.43 19.12L16.43 19.12Q15.47 18.53 14.82 18.81L14.82 18.81Q14.16 19.08 13.90 20.17L13.90 20.17Q13.63 21.26 12.03 21.26L11.97 21.26Q10.37 21.26 10.10 20.17L10.10 20.17Q9.84 19.08 9.18 18.81L9.18 18.81Q8.53 18.53 7.57 19.12L7.57 19.12Q6.61 19.70 5.48 18.57L5.43 18.52Q4.30 17.39 4.88 16.43L4.88 16.43Q5.47 15.47 5.19 14.82L5.19 14.82Q4.92 14.16 3.83 13.90L3.83 13.90Q2.74 13.63 2.74 12.03L2.74 11.97Q2.74 10.37 3.83 10.10L3.83 10.10Q4.92 9.84 5.19 9.18L5.19 9.18Q5.47 8.53 4.88 7.57L4.88 7.57Q4.30 6.61 5.43 5.48L5.48 5.43Q6.61 4.30 7.57 4.88L7.57 4.88Q8.53 5.47 9.18 5.19Z" />
-    <circle cx="12" cy="12" r="3" />
+  <Icon data-motion="gear" {...props}>
+    {/* Hover turns it about its center. */}
+    <g data-part="gear" style={{ transformOrigin: "12px 12px" }}>
+      <path d="M18.9 12C18.9 12.31 18.82 12.55 19.1 12.94C19.39 13.32 20.38 13.88 20.63 14.31C20.88 14.75 20.68 15.17 20.58 15.56C20.49 15.94 20.26 16.3 20.05 16.65C19.85 17 19.66 17.38 19.37 17.66C19.08 17.93 18.82 18.31 18.32 18.32C17.82 18.32 16.84 17.74 16.36 17.68C15.88 17.63 15.72 17.82 15.45 17.98C15.18 18.13 14.93 18.18 14.74 18.62C14.55 19.06 14.57 20.2 14.31 20.63C14.06 21.06 13.6 21.1 13.21 21.21C12.83 21.32 12.4 21.3 12 21.3C11.6 21.3 11.17 21.32 10.79 21.21C10.4 21.1 9.94 21.06 9.69 20.63C9.43 20.2 9.45 19.06 9.26 18.62C9.07 18.18 8.82 18.13 8.55 17.98C8.28 17.82 8.12 17.63 7.64 17.68C7.16 17.74 6.18 18.32 5.68 18.32C5.18 18.31 4.92 17.93 4.63 17.66C4.34 17.38 4.15 17 3.95 16.65C3.74 16.3 3.51 15.94 3.42 15.56C3.32 15.17 3.12 14.75 3.37 14.31C3.62 13.88 4.61 13.32 4.9 12.94C5.18 12.55 5.1 12.31 5.1 12C5.1 11.69 5.18 11.45 4.9 11.06C4.61 10.68 3.62 10.12 3.37 9.69C3.12 9.25 3.32 8.83 3.42 8.44C3.51 8.06 3.74 7.7 3.95 7.35C4.15 7 4.34 6.62 4.63 6.34C4.92 6.07 5.18 5.69 5.68 5.68C6.18 5.68 7.16 6.26 7.64 6.32C8.12 6.37 8.28 6.18 8.55 6.02C8.82 5.87 9.07 5.82 9.26 5.38C9.45 4.94 9.43 3.8 9.69 3.37C9.94 2.94 10.4 2.9 10.79 2.79C11.17 2.68 11.6 2.7 12 2.7C12.4 2.7 12.83 2.68 13.21 2.79C13.6 2.9 14.06 2.94 14.31 3.37C14.57 3.8 14.55 4.94 14.74 5.38C14.93 5.82 15.18 5.87 15.45 6.02C15.72 6.18 15.88 6.37 16.36 6.32C16.84 6.26 17.82 5.68 18.32 5.68C18.82 5.69 19.08 6.07 19.37 6.34C19.66 6.62 19.85 7 20.05 7.35C20.26 7.7 20.49 8.06 20.58 8.44C20.68 8.83 20.88 9.25 20.63 9.69C20.38 10.12 19.39 10.68 19.1 11.06C18.82 11.45 18.9 11.69 18.9 12Z" />
+      <circle cx="12" cy="12" r="2.75" />
+    </g>
   </Icon>
 )
 
@@ -96,8 +131,8 @@ export const SparkleIcon = (props: IconProps) => (
   </Icon>
 )
 
-/** The sidebar toggle. Open, it shows the panel's edge; closed, the edge shrinks to a small handle inside the left
-    side. index.css morphs between the two; the attributes are the end state, for browsers without CSS geometry. */
+/** The sidebar toggle: the panel's edge when open, a small handle inside the left side when closed (index.css morphs
+    them). The attributes hold the end state for browsers without CSS geometry properties. */
 export const SidebarIcon = ({
   open = true,
   ...props
@@ -105,7 +140,7 @@ export const SidebarIcon = ({
   <Icon {...props}>
     <rect x="3" y="4" width="18" height="16" rx="4" />
     <rect
-      className="sidebar-icon-edge"
+      data-part="edge"
       data-open={open}
       x={open ? 9.5 : 7}
       y={open ? 4 : 8}
@@ -116,8 +151,8 @@ export const SidebarIcon = ({
   </Icon>
 )
 
-/** Make a panel fill the page: two arrows pointing out to the corners; `inward`, to put it back, the same two pointing
-    in from them. It swaps at once: turned or flipped, the arrows passed through a shape that read as neither. */
+/** Two arrows out to the corners, or in with `inward`. It swaps without animating: turning or flipping the arrows
+    passed through a shape that read as neither. */
 export const ExpandIcon = ({
   inward = false,
   ...props
@@ -133,15 +168,14 @@ export const ExpandIcon = ({
   </Icon>
 )
 
-/** Adding photos and files to a message, in the composer's corner: as SF Symbols' plus. */
+/** Add photos and files to a message: a plus. */
 export const PlusIcon = (props: IconProps) => (
   <Icon {...props}>
     <path d="M12 5v14M5 12h14" />
   </Icon>
 )
 
-/** A file the user attached, such as a PDF: as SF Symbols' doc.text. A sheet rounded 2.5 with its top right corner
-    folded down, the page the drop overlay draws; two lines of text under the fold, the second shorter. */
+/** An attached file: a sheet (radius 2.5) with a folded top right corner and two lines, the second shorter. */
 export const DocumentIcon = (props: IconProps) => (
   <Icon {...props}>
     <path d="M13.5 3H8a2.5 2.5 0 0 0-2.5 2.5v13A2.5 2.5 0 0 0 8 21h8a2.5 2.5 0 0 0 2.5-2.5V8Z" />
@@ -149,8 +183,7 @@ export const DocumentIcon = (props: IconProps) => (
   </Icon>
 )
 
-/** Add files (`paperclip`): three nested bends, 3 apart so they stay apart at 16px, laid at 45°; ink about 20.4 across,
-    as the other icons. */
+/** Add files (`paperclip`): three nested bends at 45°, 3 apart to stay distinct at 16px; about 20.4 across. */
 export const PaperclipIcon = (props: IconProps) => (
   <Icon {...props}>
     <path
@@ -160,7 +193,7 @@ export const PaperclipIcon = (props: IconProps) => (
   </Icon>
 )
 
-/** Try again (`arrow.clockwise`): a circle open at its top right, its end arrowed on the way round. */
+/** Try again (`arrow.clockwise`): a circle open at its top right, with an arrowhead at its end. */
 export const RetryIcon = (props: IconProps) => (
   <Icon {...props}>
     <path d="M19.75 12A7.75 7.75 0 1 1 17.5 6.5" />
@@ -192,8 +225,8 @@ export const ChevronRightIcon = (props: IconProps) => (
   </Icon>
 )
 
-/** Delete: a soft can, with a rounded tab on the lid and its bottom corners rounded, tangent to the tapered sides.
-    17.5 tall from the tab to the bottom, 19 with the stroke, as its neighbours are. */
+/** Delete: a soft can with a rounded lid tab, bottom corners rounded tangent to the tapered sides; 17.5 tall, 19 with
+    the stroke. */
 export const TrashIcon = (props: IconProps) => (
   <Icon {...props}>
     <path d="M4.28 6.85h15.44M8.91 6.85V5.31a2.06 2.06 0 0 1 2.06-2.06h2.06a2.06 2.06 0 0 1 2.06 2.06v1.54" />
@@ -201,8 +234,7 @@ export const TrashIcon = (props: IconProps) => (
   </Icon>
 )
 
-/** More: three dots in a row, as SF Symbols' ellipsis. Filled, not stroked, so they stay round dots at 16px, where a
-    dotted stroke would thin to specks. */
+/** More: three filled dots, which stay round at 16px where a dotted stroke would thin to specks. */
 export const EllipsisIcon = (props: IconProps) => (
   <Icon {...props}>
     <circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none" />
@@ -211,7 +243,7 @@ export const EllipsisIcon = (props: IconProps) => (
   </Icon>
 )
 
-/** A filled mark drawn by `children` in the text color: the provider logos, as their makers draw them. */
+/** A filled mark in the text color, for the provider logos, drawn as their makers draw them. */
 function MarkIcon({ children, ...props }: IconProps & { children: ReactNode }) {
   return (
     <Icon fill="currentColor" stroke="none" {...props}>
@@ -234,7 +266,45 @@ export const AnthropicIcon = (props: IconProps) => (
   </MarkIcon>
 )
 
-/** The mark of a model's provider, from its "provider:model" spec; none for a provider without one. */
+// A computer's OS, in its own colours. Dark mode lightens the Windows blue and rims the penguin's black in light grey.
+export const WindowsLogoIcon = ({ className, ...props }: IconProps) => (
+  <MarkIcon
+    className={cn("fill-[#0078d4] dark:fill-[#4cc2ff]", className)}
+    {...props}
+  >
+    <path d="M3 3h8.6v8.6H3zM12.4 3H21v8.6h-8.6zM3 12.4h8.6V21H3zM12.4 12.4H21V21h-8.6z" />
+  </MarkIcon>
+)
+
+/** A penguin: a black head and body, white belly and eyes, a yellow beak and feet. */
+export const LinuxLogoIcon = (props: IconProps) => (
+  <MarkIcon {...props}>
+    <g className="fill-transparent dark:fill-[#d4d4d4]">
+      <ellipse cx="12" cy="14.6" rx="7.2" ry="7.8" />
+      <circle cx="12" cy="7.4" r="5.2" />
+    </g>
+    <g fill="#1c1c1c">
+      <ellipse cx="12" cy="14.6" rx="6.4" ry="7" />
+      <circle cx="12" cy="7.4" r="4.4" />
+    </g>
+    <g fill="#fff">
+      <ellipse cx="12" cy="15.6" rx="4.3" ry="5.4" />
+      <ellipse cx="10.3" cy="6.9" rx="1.15" ry="1.45" />
+      <ellipse cx="13.7" cy="6.9" rx="1.15" ry="1.45" />
+    </g>
+    <g fill="#1c1c1c">
+      <circle cx="10.55" cy="7.2" r=".6" />
+      <circle cx="13.45" cy="7.2" r=".6" />
+    </g>
+    <g fill="#f5b50f">
+      <ellipse cx="12" cy="9.5" rx="2" ry="1.1" />
+      <ellipse cx="8.4" cy="21.2" rx="2.7" ry="1.25" />
+      <ellipse cx="15.6" cy="21.2" rx="2.7" ry="1.25" />
+    </g>
+  </MarkIcon>
+)
+
+/** The provider's mark for a "provider:model" spec, or nothing for a provider without one. */
 export function ProviderIcon({
   model,
   className,
@@ -254,8 +324,7 @@ export const CheckIcon = (props: IconProps) => (
   </Icon>
 )
 
-/** Copy: a sheet over another, as SF Symbols' doc.on.doc. The one behind stops 3.5 short of the front one, so the
-    two still read apart at 16px, where the strokes are thickest for the shape. */
+/** Copy: one sheet over another. The back stops 3.5 short of the front, so they read apart at 16px. */
 export const CopyIcon = (props: IconProps) => (
   <Icon {...props}>
     <rect x="9.5" y="9.5" width="11" height="11" rx="2.5" />
@@ -275,9 +344,8 @@ export const ArrowDownIcon = (props: IconProps) => (
   </Icon>
 )
 
-/** Turning, unless `still`. The box around the glyph turns, not the svg: Chrome lays out the page's layers again every
- * frame an svg turns, and not for a box. Its classes size the glyph (and so its line weight); the rest go on the box.
- * Given a label it is a status that is read out; without one it is decoration. */
+/** Spins unless `still`. A box spins, not the svg: Chrome re-lays out the layers every frame an svg rotates.
+ * `className` sizes the glyph (and its line weight); other props go on the box. With an aria-label it's a status. */
 export const SpinnerIcon = ({
   className,
   still = false,
@@ -317,8 +385,42 @@ export const StopIcon = (props: IconProps) => (
 
 const OFFLINE_SLASH = "M4.4 5.6l14.6 14.6"
 
-/** Whole arcs of radius 6 and 12 around the dot, each ±45°, cut flat along the slash with a 0.75 gap on both sides,
- *  as SF Symbols does, so every arc still reads as one. */
+// Five points around (12, 12.6), set low to look level with the words; points radius 0.7, inner corners 0.42, top
+// at 3.53. STAR_ORIGIN is that center as a share of the icon, for StarButton's turn and grow.
+const STAR =
+  "M12.65 3.97L14.61 8.63A.42 .42 0 0 0 14.96 8.89L20.02 9.32A.7 .7 0 0 1 20.41 10.54L16.58 13.86A.42 .42 0 0 0 16.44 14.28L17.59 19.21A.7 .7 0 0 1 16.55 19.97L12.22 17.34A.42 .42 0 0 0 11.78 17.34L7.45 19.97A.7 .7 0 0 1 6.41 19.21L7.56 14.28A.42 .42 0 0 0 7.42 13.86L3.59 10.54A.7 .7 0 0 1 3.98 9.32L9.04 8.89A.42 .42 0 0 0 9.39 8.63L11.35 3.97A.7 .7 0 0 1 12.65 3.97Z"
+export const STAR_ORIGIN = "50% 52.5%"
+
+/** A starred conversation's mark. Pass fill="currentColor" to fill it once starred. */
+export const StarIcon = (props: IconProps) => (
+  <Icon {...props}>
+    <path d={STAR} />
+  </Icon>
+)
+
+/** Unstar: the star cut by OfflineIcon's slash. */
+export const StarOffIcon = (props: IconProps) => {
+  const gap = useId()
+  return (
+    <Icon {...props}>
+      <mask
+        id={gap}
+        maskUnits="userSpaceOnUse"
+        x="0"
+        y="0"
+        width="24"
+        height="24"
+      >
+        <rect width="24" height="24" fill="white" stroke="none" />
+        <path d={OFFLINE_SLASH} stroke="black" strokeWidth={3} />
+      </mask>
+      <path d={STAR} mask={`url(#${gap})`} />
+      <path d={OFFLINE_SLASH} />
+    </Icon>
+  )
+}
+
+/** Offline: whole arcs (r 6 and 12, ±45°) around a dot, cut flat along the slash with a 0.75 gap each side. */
 export const OfflineIcon = (props: IconProps) => {
   const gap = useId()
   return (
@@ -332,7 +434,7 @@ export const OfflineIcon = (props: IconProps) => {
         height="24"
       >
         <rect width="24" height="24" fill="white" stroke="none" />
-        {/* The slash's 1.5 plus the gap on each side, in screen pixels like every stroke. */}
+        {/* The slash's 1.5 plus the gap on each side, in screen pixels. */}
         <path d={OFFLINE_SLASH} stroke="black" strokeWidth={3} />
       </mask>
       <path
@@ -344,9 +446,8 @@ export const OfflineIcon = (props: IconProps) => {
   )
 }
 
-/** The page can't reach the service: a plug and its socket apart, drawn across and turned 45°, as SF Symbols'
- *  powerplug. Heads 11 tall and 26.5 long across: a diagonal leaves the corners empty, so it fills the box to 20.5.
- *  `reaching`: the two halves come toward each other and back, again and again, while the page reconnects. */
+/** Can't reach the service: a plug and socket apart, drawn horizontally and turned 45°. The heads are 11 tall and the
+ *  whole is 26.5 long (turned, it spans 20.5). `reaching` moves the halves together and back while reconnecting. */
 export const PlugIcon = ({
   reaching,
   ...props
@@ -383,9 +484,8 @@ export const InfoIcon = (props: IconProps) => (
   </Icon>
 )
 
-/** Asking for a person: the agent requests a takeover. A raised hand, as SF Symbols' hand.raised, drawn as the
-    pointing hand is: one outline with fingers 3.2 wide from x 7.4, a palm whose bottom is one circular arc (r 7)
-    running on into the thumb, straight out to the upper left, and lines parting the fingers partway down. */
+/** The agent asks for a takeover: a raised hand in one outline, fingers 3.2 wide from x 7.4, a palm bottom of one arc
+    (r 7) into a thumb pointing up-left, and lines partway down between the fingers. */
 export const HandIcon = (props: IconProps) => (
   <Icon {...props}>
     <path d="M7.4 13.57L7.4 6.2A1.6 1.6 0 0 1 10.6 6.2L10.6 4.6A1.6 1.6 0 0 1 13.8 4.6L13.8 5.6A1.6 1.6 0 0 1 17 5.6L17 8.2A1.6 1.6 0 0 1 20.2 8.2L20.2 14A7 7 0 0 1 8.25 18.95L4.07 14.77A1.6 1.6 0 0 1 6.33 12.51Z" />
@@ -400,9 +500,8 @@ export const ShieldCheckIcon = (props: IconProps) => (
   </Icon>
 )
 
-/** A person's hand, pointing: the takeover button. As SF Symbols' hand.point.up.left, the raised hand with the index
-    alone standing (up to 3) and the other three folded to knuckles that step down, short lines parting them. The
-    same palm and thumb. Both span 3.6 to 20.2 across and 3 to 21 down, so they read the same size side by side. */
+/** The takeover button: HandIcon (same palm and thumb) with only the index up (to y 3), the others folded into
+    stepped knuckles with short lines between. Both span 3.6 to 20.2 across and 3 to 21 down, so they match. */
 export const PointingHandIcon = (props: IconProps) => (
   <Icon {...props}>
     <path d="M7.4 13.57L7.4 4.6A1.6 1.6 0 0 1 10.6 4.6L10.6 9.8A1.6 1.6 0 0 1 13.8 9.8L13.8 10.8A1.6 1.6 0 0 1 17 10.8L17 12A1.6 1.6 0 0 1 20.2 12L20.2 14A7 7 0 0 1 8.25 18.95L4.07 14.77A1.6 1.6 0 0 1 6.33 12.51Z" />
@@ -410,7 +509,7 @@ export const PointingHandIcon = (props: IconProps) => (
   </Icon>
 )
 
-/** The agent's pointer, solid, coming into a screen: handing the desktop back to the agent. */
+/** Hand the desktop back to the agent: a solid pointer entering a screen. */
 export const CursorEnterIcon = (props: IconProps) => (
   <Icon {...props}>
     <path d="M19 10V7a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v8a4 4 0 0 0 4 4h2.5" />
@@ -434,10 +533,10 @@ export const AgentIcon = (props: IconProps) => (
 
 // The agent's actions
 
-/** A click: the pointer with a burst. */
+/** A click: the pointer with four short rays around its tip, symmetric about the diagonal. */
 export const ClickIcon = (props: IconProps) => (
   <Icon {...props}>
-    <path d="M9 3.5v2M4.6 5.6l1.4 1.4M3.5 10h2" />
+    <path d="M8.9 3.6l.4 2.5M14.6 5.4l-1.8 1.8M3.6 8.9l2.5.4M5.4 14.6l1.8-1.8" />
     <path d="M9.6 10.4a.6.6 0 0 1 .8-.8l9.5 3.6a.6.6 0 0 1-.04 1.13l-3.7 1.15a1.2 1.2 0 0 0-.79.79l-1.15 3.7a.6.6 0 0 1-1.13.04z" />
   </Icon>
 )
@@ -448,7 +547,7 @@ export const PointerIcon = (props: IconProps) => (
   </Icon>
 )
 
-/** A drag: where the button went down, a dot along the way, and the click's pointer where it lets go. */
+/** A drag: a circle where the button went down, a dot along the way, and the click pointer where it was released. */
 export const DragIcon = (props: IconProps) => (
   <Icon {...props}>
     <circle cx="4.75" cy="4.75" r="1.75" />
@@ -457,7 +556,7 @@ export const DragIcon = (props: IconProps) => (
   </Icon>
 )
 
-/** Scrolling: a mouse and its wheel, as SF Symbols' computermouse. */
+/** Scrolling: a mouse and its wheel. */
 export const ScrollIcon = (props: IconProps) => (
   <Icon {...props}>
     <rect x="6.5" y="3" width="11" height="18" rx="5.5" />
@@ -465,7 +564,7 @@ export const ScrollIcon = (props: IconProps) => (
   </Icon>
 )
 
-/** A screenshot: the whole screen in a viewfinder's four corners, as SF Symbols' viewfinder. */
+/** A screenshot: the whole screen in a viewfinder's four corners. */
 export const ScreenshotIcon = (props: IconProps) => (
   <Icon {...props}>
     <path d="M3 7.5v-2A2.5 2.5 0 0 1 5.5 3h2M16.5 3h2A2.5 2.5 0 0 1 21 5.5v2M21 16.5v2a2.5 2.5 0 0 1-2.5 2.5h-2M7.5 21h-2A2.5 2.5 0 0 1 3 18.5v-2" />
@@ -487,7 +586,7 @@ export const PencilIcon = (props: IconProps) => (
   </Icon>
 )
 
-/** Pressing keys: a keyboard, its keys as dots and its space bar. */
+/** Pressing keys: a keyboard with dots for keys and a space bar. */
 export const KeyboardIcon = (props: IconProps) => (
   <Icon {...props}>
     <rect x="2.5" y="6" width="19" height="12" rx="3" />
@@ -495,14 +594,15 @@ export const KeyboardIcon = (props: IconProps) => (
   </Icon>
 )
 
+/** A clock: the long hand up at twelve, the short one down to the left. */
 export const ClockIcon = (props: IconProps) => (
   <Icon {...props}>
     <circle cx="12" cy="12" r="8.75" />
-    <path d="M12 7.5V12l3 2" />
+    <path d="M12 6.75V12l-2.75 2.75" />
   </Icon>
 )
 
-/** Where the pointer is: the click's pointer, with guides from the top and left edges to its tip, its x and y. */
+/** The pointer's position: the click pointer, with guides from the top and left edges marking its x and y. */
 export const CursorPositionIcon = (props: IconProps) => (
   <Icon {...props}>
     <path d="M3 10h3.5M10 3v3.5" />
@@ -510,9 +610,7 @@ export const CursorPositionIcon = (props: IconProps) => (
   </Icon>
 )
 
-/** What the agent remembers from the user's steering: a brain, as SF Symbols' brain. Two
-    halves of three lobes each, split down the middle, with one fold running in from where the side and bottom lobes
-    meet. */
+/** Memory: a brain of two three-lobed halves, each with a fold from where the side and bottom lobes meet. */
 export const MemoryIcon = (props: IconProps) => (
   <Icon {...props}>
     <path d="M12 4.72A3.14 3.14 0 0 0 6.4 5.84a4.03 4.03 0 0 0-1.68 7.28A5.15 5.15 0 0 0 12 19.84a5.15 5.15 0 0 0 7.28-6.72 4.03 4.03 0 0 0-1.68-7.28A3.14 3.14 0 0 0 12 4.72z" />
@@ -520,55 +618,51 @@ export const MemoryIcon = (props: IconProps) => (
   </Icon>
 )
 
-/** Running a program: a terminal's prompt. */
+/** Running a program: a terminal prompt, set a little low in a square 16.5 wide with radius 4, like ComposeIcon's. */
 export const TerminalIcon = (props: IconProps) => (
   <Icon {...props}>
-    <rect x="3" y="4.5" width="18" height="15" rx="3" />
-    <path d="m7.5 9.5 3 2.5-3 2.5M12.5 15h4" />
+    <rect x="3.75" y="3.75" width="16.5" height="16.5" rx="4" />
+    <path d="m8 10.25 2.25 2.25L8 14.75M12.75 14.75h3.5" />
   </Icon>
 )
 
-/** Listing files: a folder with its tab. */
+/** Listing files: a folder with a tab, 17 by 15.5, with top corner radius 3 and bottom corner radius 3.5. */
 export const FolderIcon = (props: IconProps) => (
   <Icon {...props}>
-    <path d="M3.5 7.5A2.5 2.5 0 0 1 6 5h3.3a1.5 1.5 0 0 1 1.2.6l1.2 1.6a1 1 0 0 0 .8.4H18a2.5 2.5 0 0 1 2.5 2.5v6.4A2.5 2.5 0 0 1 18 19H6a2.5 2.5 0 0 1-2.5-2.5z" />
+    <path d="M3.5 7A3 3 0 0 1 6.5 4H9.2A2 2 0 0 1 10.8 4.8L11.7 6A1.25 1.25 0 0 0 12.7 6.5H17.5A3 3 0 0 1 20.5 9.5V16A3.5 3.5 0 0 1 17 19.5H7A3.5 3.5 0 0 1 3.5 16Z" />
   </Icon>
 )
 
-/** The folder open: FolderIcon's back, its right side cut short by the front flap swung out, in one line so no
-    corner is drawn twice; the flap's slanted edge runs down into the bottom left corner. For the project whose
-    conversations are shown. */
+/** The shown project: FolderIcon's back cut short by the swung-out flap, drawn in one line so no corner is doubled.
+    The flap's slanted edge runs into the bottom left corner. */
 export const FolderOpenIcon = (props: IconProps) => (
   <Icon {...props}>
-    <path d="M8.5 10.5h10.9a1.1 1.1 0 0 1 1.06 1.4l-1.56 5.4a2.3 2.3 0 0 1-2.2 1.7H6a2.5 2.5 0 0 1-2.5-2.5v-9A2.5 2.5 0 0 1 6 5h3.3a1.5 1.5 0 0 1 1.2.6l1.2 1.6a1 1 0 0 0 .8.4h4a2.5 2.5 0 0 1 2.5 2.5v.4" />
-    <path d="M8.5 10.5a2 2 0 0 0-1.8 1.2l-2.8 6.2" />
+    <path d="M8.75 10.5H20.1A1.15 1.15 0 0 1 21.2 11.95L19.85 16.95A3.5 3.5 0 0 1 16.47 19.5H7A3.5 3.5 0 0 1 3.5 16V7A3 3 0 0 1 6.5 4H9.2A2 2 0 0 1 10.8 4.8L11.7 6A1.25 1.25 0 0 0 12.7 6.5H16.5A2.5 2.5 0 0 1 19 9V10.5" />
+    <path d="M8.75 10.5A2 2 0 0 0 6.85 11.88L4.4 18.6" />
   </Icon>
 )
 
-/** FolderIcon in place, so it reads as large as the folders listed beside it and lines up with them, with a badge
- *  filling a 7.5 square centred on its bottom right corner. The folder's line stops 3.5 short of that square on both
- *  edges, about a line's gap at 16 and 20px, and ends round as every line does; the corner inside goes with it. The
- *  same ends for either badge. */
+/** FolderIcon unchanged, with a badge filling a 7.5 square centered on its bottom right corner. The folder's line
+ *  stops 3.5 short of that square on both edges (about a line's gap at 16 and 20px) and ends round. */
 function FolderBadgeIcon({ badge, ...props }: IconProps & { badge: string }) {
   return (
-    // The badge's tips reach a little past the grid's right and bottom edges, drawn rather than cut off.
+    // The badge's tips pass the grid's right and bottom edges.
     <Icon overflow="visible" {...props}>
-      <path d="M13.25 19H6a2.5 2.5 0 0 1-2.5-2.5v-9A2.5 2.5 0 0 1 6 5h3.3a1.5 1.5 0 0 1 1.2.6l1.2 1.6a1 1 0 0 0 .8.4H18a2.5 2.5 0 0 1 2.5 2.5v1.65" />
+      <path d="M13.25 19.5H7A3.5 3.5 0 0 1 3.5 16V7A3 3 0 0 1 6.5 4H9.2A2 2 0 0 1 10.8 4.8L11.7 6A1.25 1.25 0 0 0 12.7 6.5H17.5A3 3 0 0 1 20.5 9.5V12.25" />
       <path d={badge} />
     </Icon>
   )
 }
 
-/** Making a project: a plus across the badge's square, its lines running on along the folder's right and bottom
- *  edges. */
+/** New project: a plus across the badge's square, its lines continuing the folder's right and bottom edges. */
 export const FolderPlusIcon = (props: IconProps) => (
-  <FolderBadgeIcon badge="M20.5 15.25v7.5M16.75 19h7.5" {...props} />
+  <FolderBadgeIcon badge="M20.5 15.75v7.5M16.75 19.5h7.5" {...props} />
 )
 
-/** Taking a conversation out of its project: a cross corner to corner of the badge's square. */
+/** Remove a conversation from its project: a cross from corner to corner of the badge's square. */
 export const FolderRemoveIcon = (props: IconProps) => (
   <FolderBadgeIcon
-    badge="M16.75 15.25l7.5 7.5M24.25 15.25l-7.5 7.5"
+    badge="M16.75 15.75l7.5 7.5M24.25 15.75l-7.5 7.5"
     {...props}
   />
 )
@@ -579,16 +673,15 @@ export const CodeIcon = (props: IconProps) => (
   </Icon>
 )
 
-/** Any other action: a wrench, as SF Symbols' wrench. A short open-end wrench on the diagonal: a round head (r 6)
-    with a U-shaped jaw and rounded prong tips, eased into a short handle 4.3 wide with a round end. It spans 3.4 to
-    20.6, centered. */
+/** Any other action: an open-end wrench on the diagonal, a round head (r 6) with a U-shaped jaw and rounded prong tips
+    into a short handle 4.3 wide with a round end. It spans 3.4 to 20.6, centered. */
 export const ToolIcon = (props: IconProps) => (
   <Icon {...props}>
     <path d="M7.05 19.99L11.09 15.95A2.55 2.55 0 0 1 13.41 15.26A6 6 0 0 0 20.6 8.89A1.05 1.05 0 0 0 18.81 8.23L16.53 10.51A2.15 2.15 0 0 1 13.49 7.47L15.77 5.19A1.05 1.05 0 0 0 15.11 3.4A6 6 0 0 0 8.74 10.59A2.55 2.55 0 0 1 8.05 12.91L4.01 16.95A2.15 2.15 0 0 0 7.05 19.99Z" />
   </Icon>
 )
 
-// Status: for a step of work, among the line icons of its actions.
+// Status of a step of work, shown among the line icons of its actions.
 
 /** Held back: a circle struck through. */
 export const NoSignIcon = (props: IconProps) => (
@@ -605,15 +698,15 @@ export const CheckCircleIcon = (props: IconProps) => (
   </Icon>
 )
 
-/** Not started yet: a circle of eight dashes, as SF Symbols' circle.dashed, a dash at the top. At 16px, where the
-    1.25 line's round caps add 0.94 to each end, a dash shows about twice as long as the gap after it. */
+/** Not started: eight dashes in a circle, one at the top. At 16px the 1.25 line's round caps add 0.94 per end, so a
+    dash looks about twice its gap. */
 export const CircleDashedIcon = (props: IconProps) => (
   <Icon {...props}>
     <path d="M10.63 3.36A8.75 8.75 0 0 1 13.37 3.36M17.14 4.92A8.75 8.75 0 0 1 19.08 6.86M20.64 10.63A8.75 8.75 0 0 1 20.64 13.37M19.08 17.14A8.75 8.75 0 0 1 17.14 19.08M13.37 20.64A8.75 8.75 0 0 1 10.63 20.64M6.86 19.08A8.75 8.75 0 0 1 4.92 17.14M3.36 13.37A8.75 8.75 0 0 1 3.36 10.63M4.92 6.86A8.75 8.75 0 0 1 6.86 4.92" />
   </Icon>
 )
 
-/** The plan: two lines, each after a hollow dot and level with its middle. */
+/** The plan: two lines, each beside a hollow dot and level with its center. */
 export const PlanIcon = (props: IconProps) => (
   <Icon {...props}>
     <circle cx="6.5" cy="6.9" r="2.75" />
@@ -638,8 +731,8 @@ export const PauseCircleIcon = (props: IconProps) => (
 
 // Attachments in the side panel and marking them up
 
-/** A picture the user attached, on its tab (`photo`): a frame, the sun at its top left and one mountain whose line
-    runs from the frame's bottom edge over a rounded peak to its right edge, so no line ends inside it. */
+/** An attached picture (`photo`): a frame with a sun at top left and one mountain running from the bottom edge over a
+    rounded peak to the right edge, so no line ends inside. */
 export const PhotoIcon = (props: IconProps) => (
   <Icon {...props}>
     <rect x="3" y="4.5" width="18" height="15" rx="3.5" />
@@ -648,8 +741,7 @@ export const PhotoIcon = (props: IconProps) => (
   </Icon>
 )
 
-/** Mark a picture up (`scribble`): one line written across it, turning once in a loop, as a hand marks a page. Not
-    the pen tool's own icon, which it opens. */
+/** Open the markup (`scribble`): a handwritten line with one loop, unlike the pen tool's icon. */
 export const ScribbleIcon = (props: IconProps) => (
   <Icon {...props}>
     <path
@@ -659,8 +751,8 @@ export const ScribbleIcon = (props: IconProps) => (
   </Icon>
 )
 
-/** Draw freehand, the markup's pen (`pencil` without its band): a pen laid from the bottom left, its back end round,
-    its sides straight, its tip a short point eased at the shoulders. Not PencilIcon, which renames. */
+/** The markup's pen (`pencil` without its band), pointing bottom left: round back, straight sides, a short tip eased
+    at the shoulders. PencilIcon is for renaming. */
 export const PenIcon = (props: IconProps) => (
   <Icon {...props}>
     <path d="M15.9 4.6a2.8 2.8 0 0 1 4 4L9.1 19.4a1.6 1.6 0 0 1-.7.4l-3.9 1.15a.4.4 0 0 1-.5-.5L5.15 16.6a1.6 1.6 0 0 1 .4-.7Z" />
@@ -681,7 +773,7 @@ export const SquareIcon = (props: IconProps) => (
   </Icon>
 )
 
-/** Draw an ellipse (`circle`): the status marks' circle. */
+/** Draw an ellipse (`circle`): the same circle as the status marks. */
 export const CircleIcon = (props: IconProps) => (
   <Icon {...props}>
     <circle cx="12" cy="12" r="8.75" />
@@ -695,8 +787,7 @@ export const ArrowUpRightIcon = (props: IconProps) => (
   </Icon>
 )
 
-/** Comment on a spot of a picture: the corners of an area, dashed, with the pointer that picks the spot in its
-    open corner, as the comment tool's own. */
+/** Comment on a spot of a picture: an area's dashed corners, with the pointer in its open corner. */
 export const CommentIcon = (props: IconProps) => (
   <Icon {...props}>
     <path d="M3.5 8.5v-2a3 3 0 0 1 3-3h2M12.5 3.5h2a3 3 0 0 1 3 3v2M3.5 12.5v2a3 3 0 0 0 3 3h2" />
@@ -704,14 +795,14 @@ export const CommentIcon = (props: IconProps) => (
   </Icon>
 )
 
-/** Undo (`arrow.uturn.backward`): back along the top, the line turning down and round under it. */
+/** Undo (`arrow.uturn.backward`): an arrow pointing back along the top, its line curving down and round under it. */
 export const UndoIcon = (props: IconProps) => (
   <Icon {...props}>
     <path d="M8.5 14 3.5 9l5-5M3.5 9h11a6 6 0 0 1 0 12H11" />
   </Icon>
 )
 
-/** Redo (`arrow.uturn.forward`): undo's, mirrored. */
+/** Redo (`arrow.uturn.forward`): the undo arrow, mirrored. */
 export const RedoIcon = (props: IconProps) => (
   <Icon {...props}>
     <path

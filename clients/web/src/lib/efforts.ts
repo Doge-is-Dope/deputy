@@ -1,5 +1,4 @@
-/** Each reasoning effort, lowest first, as the runtime names it (agent/models.py LEVELS). Named in the interface's
- * language (settings.efforts). */
+/** Lowest first, as agent/models.py LEVELS names them; display names are in settings.efforts. */
 export const EFFORTS = [
   "none",
   "minimal",

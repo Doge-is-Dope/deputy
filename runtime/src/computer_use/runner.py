@@ -1,8 +1,5 @@
-"""Run lifecycle shared by the HTTP endpoints: task ownership, steering messages, drafts, and cancellation.
-
-Drafts and inboxes exist only while a run is active here. Another server's run on a desktop shows through that
-desktop's run lock.
-"""
+"""Run lifecycle for the HTTP endpoints: ownership, steering, drafts and cancellation. Drafts and inboxes exist only
+while a run is active here; another server's run shows only through its desktop's run lock."""
 
 import asyncio
 import traceback
@@ -19,7 +16,7 @@ from computer_use.config import Approvals, RunChoices
 
 
 class ConversationBusy(RuntimeError):
-    """The conversation is occupied: `run` is its id, None while starting or deleting."""
+    """`run` is the run in progress, or None while one starts or the conversation is being deleted."""
 
     def __init__(self, run: str | None):
         super().__init__(f"this conversation is busy: {run or 'starting or being deleted'}")
@@ -28,7 +25,7 @@ class ConversationBusy(RuntimeError):
 
 @dataclass
 class Running:
-    """A session in progress, with the logs it has open: the turn under way, if any, and the tasks at work."""
+    """A session in progress: its current turn, if any, and running tasks."""
 
     run: str | None  # its first turn's id
     task: asyncio.Task | None
@@ -44,7 +41,7 @@ class Running:
 
 
 class Runner:
-    """The runs this server started, while they go on: one per conversation. `start_turn` runs one."""
+    """The runs this server started that are in progress, one per conversation."""
 
     def __init__(self, store: RunStore, start_turn: Callable[..., Awaitable], titles: Titles):
         self.store = store
@@ -52,22 +49,21 @@ class Runner:
         self.titles = titles
         self.live = Live()
         self.runs: dict[str, Running] = {}  # by conversation
-        self.error: dict | None = None  # the last run that died with an error: its id, the error and whose it was
-        self.following: set[asyncio.Task] = set()  # runs being started with what an ended run did not read
-        self.closing = False  # the server is shutting down: what its runs did not read goes nowhere
+        self.error: dict | None = None  # the last failed run: id, error, user
+        self.following: set[asyncio.Task] = set()  # runs starting with messages an ended run didn't read
+        self.closing = False  # on shutdown, unread messages are dropped
 
     def active_sessions(self, user: str | None = None) -> Iterator[tuple[str, str, Running]]:
-        """Yield the conversation, first run ID and live state of each started session visible to the caller."""
+        """(conversation, first run id, state) of each started session the caller may see."""
         for thread, session in self.runs.items():
             if session.run is not None and user in (None, session.user):
                 yield thread, session.run, session
 
     def running(self, user: str | None = None) -> dict[str, str]:
-        """The runs in progress, by conversation; only `user`'s, when given."""
         return {thread: run for thread, run, _ in self.active_sessions(user)}
 
     def session(self, run: str) -> Running | None:
-        """The session `run` began, or None if it ended or was not started here."""
+        """The session `run` began; None if it ended or started elsewhere."""
         return next((each for each in self.runs.values() if each.run == run), None)
 
     def inbox(self, run: str) -> Inbox | None:
@@ -77,9 +73,8 @@ class Runner:
         self, thread: str, text: str, choices: RunChoices = RunChoices(), queued: bool = False,
         computers: Sequence[str] = (),
     ) -> tuple[str, Message] | None:
-        """Hand a message, naming `computers` by id, to the conversation's run, or `queued` for the run after it: (its
-        id, the message), or None when the conversation has no run here. ConversationBusy while its run is starting. The run keeps the models
-        it started with: those sent now are the next run's. Approvals apply from its next step that needs them."""
+        """Gives a message to the run here (or with `queued`, the next): (run id, message), None without one, or
+        ConversationBusy while it starts. Models sent now apply from the next run, approvals from the next step."""
         running = self.runs.get(thread)
         if running is None:
             return None
@@ -89,7 +84,7 @@ class Runner:
         return running.run, running.inbox.put(text, queued, computers)
 
     def choose(self, run: str, approvals: Approvals) -> bool:
-        """Sets how a run answers its next step that needs approval; False if it ended or is not here."""
+        """Sets how a run handles its next approval. False if it isn't running here."""
         running = self.session(run)
         if running is None:
             return False
@@ -120,14 +115,13 @@ class Runner:
         media: Sequence[dict] = (),
         kept: Callable[[], Awaitable[None]] | None = None,
     ) -> str:
-        """Starts a run in the background and returns its id once its log exists; `computers` are the saved computers
-        the message names, by id, `media` the content blocks of what the user attached to it, and `kept` is called once the run has stored them.
-        ConversationBusy while the conversation has a run in progress."""
+        """Starts a run and returns its id once its log exists. `media` are the attachments' blocks; `kept` is called
+        once the run has stored them. ConversationBusy while the conversation has a run in progress."""
         running = Running(None, None, Inbox(), max_steps, Draft(), choices, user, goal)
         if thread is not None:
             if thread in self.runs:
                 raise ConversationBusy(self.runs[thread].run)
-            # Before anything awaits, so a second message at once is turned away.
+            # Before any await, so a simultaneous second message is refused.
             self.runs[thread] = running
         started = asyncio.get_running_loop().create_future()
 
@@ -169,13 +163,13 @@ class Runner:
                 self.runs.pop(thread, None)
             raise
         running.run, running.task = started.result(), task
-        key = thread or running.run  # a new conversation is named after its first run
+        key = thread or running.run  # a new conversation's id is its first run's id
         self.runs[key] = running
         task.add_done_callback(lambda done: self._ended(key, running, done))
         return running.run
 
     def _ended(self, thread: str, running: Running, task: asyncio.Task) -> None:
-        for run in [running.turn, *running.tasks]:  # a log a stop or crash left without an end
+        for run in [running.turn, *running.tasks]:  # logs that a stop or crash left without an end
             if run is not None:
                 self.live.close(run)
         if self.runs.get(thread) is running:
@@ -184,7 +178,7 @@ class Runner:
         if not task.cancelled() and (error := task.exception()) is not None:
             traceback.print_exception(error)
             self.error = {"run": running.run, "message": f"{type(error).__name__}: {error}", "user": running.user}
-        # What the run did not read goes on as the conversation's next message, once it ends or is stopped.
+        # Messages the run didn't read become the conversation's next message once it ends or is stopped.
         if unread and not self.closing:
             follow = asyncio.get_running_loop().create_task(
                 self._follow(thread, unread, running.max_steps, running.choices, running.user)
@@ -195,22 +189,21 @@ class Runner:
     async def _follow(
         self, thread: str, unread: list[Message], max_steps: int, choices: RunChoices, user: str
     ) -> None:
-        """Starts the conversation's next run with the first message an ended run did not read; the others go to it
-        as sent while it works, and queued ones stay queued."""
-        first, *rest = sorted(unread, key=lambda message: message.queued)  # stable: in the order sent
+        """Starts the next run with the first unread message; the rest go to it as steering, queued ones stay queued."""
+        first, *rest = sorted(unread, key=lambda message: message.queued)  # a stable sort keeps the order sent
         try:
             await self.start(
                 first.text, max_steps, thread=thread, computers=first.computers, choices=choices, user=user,
                 sent=first.time,
             )
-        except Exception as error:  # it could not start: printed, and the messages go nowhere
+        except Exception as error:  # the run couldn't start: the messages are dropped
             traceback.print_exception(error)
             return
         for message in rest:
             self.runs[thread].inbox.put(message.text, message.queued, message.computers)
 
     async def stop_one(self, run: str) -> bool:
-        """Stops one log of a session, a turn or a task; the rest goes on. False if not in progress here."""
+        """Stops one turn or task, leaving the rest running. False if it isn't in progress here."""
         for each in list(self.runs.values()):
             if each.session is None:
                 continue

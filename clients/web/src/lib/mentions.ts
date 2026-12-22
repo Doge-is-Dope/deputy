@@ -1,25 +1,21 @@
 import { createContext } from "react"
 
-/** The saved computers' names and ids, for a message to mark where it names one (UserMessage). */
+/** So a message can mark where it names a computer (UserMessage). */
 export const ComputerNames = createContext<{ name: string; id: string }[]>([])
 
-/** How the composer writes a computer picked from its @ list, before the name: the @ and two en spaces, room for the
- * computer's icon (20 wide) and a gap before the name. A sent message has a plain @ in its place (plainMentions). */
+/** Before a picked computer's name: two en spaces leave room for its 20px icon. Sent as a plain @. */
 export const PICKED = "@  "
-/** Ends a picked computer's name, as wide as a space, where a plain space would let what is typed next run into it:
- * picked "Linux" then "2" stays Linux, not a computer named "Linux 2". */
+/** Ends a picked name, keeping what is typed next out of it: "Linux" then "2" isn't a computer "Linux 2". */
 export const PICKED_END = "\u00a0"
 
-/** The text as it is sent: each computer picked into it named by a plain @. */
 export const plainMentions = (text: string) =>
   text.replaceAll(PICKED, "@").replaceAll(PICKED_END, " ")
 
-/** A computer named in a text: where its `lead` (an @, or PICKED) starts, where its name ends, and the name. */
+/** `start` is where the @ or PICKED begins. */
 export type Named = { start: number; end: number; name: string }
 
-/** Where `text` names one of `names`: `lead` then the whole name, with no letter or digit just before or after (an email
- * address, or a longer name, names none). Of names that start alike, the longest that fits, so "@Linux 一號" is not
- * also "@Linux". With `end`, the name runs to it exactly, and the match takes it in. */
+/** `lead` then a whole name, with no letter or digit around it (so emails match nothing). The longest fitting
+ * name wins: "@Linux 一號" is not also "@Linux". With `end`, the match must run up to and include it. */
 export function findNames(
   text: string,
   names: string[],
@@ -42,7 +38,6 @@ export function findNames(
   }))
 }
 
-/** `text` in pieces, in order: as written, and each named computer with its name. */
 export function pieces(
   text: string,
   named: Named[]
@@ -58,8 +53,7 @@ export function pieces(
   return all
 }
 
-/** The ids of the saved computers a message names: each picked from the @ list, as picked, and each typed after an @.
- * `text` as the composer holds it, picked ones still marked. */
+/** Picked from the @ list or typed after an @; `text` still has picked ones marked. */
 export function mentioned(
   text: string,
   computers: { id: string; name: string }[]

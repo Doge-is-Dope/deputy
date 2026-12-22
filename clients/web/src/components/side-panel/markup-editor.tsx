@@ -41,7 +41,7 @@ import {
   type View,
 } from "@/lib/markup"
 
-/** A stroke or a shape as the page draws it, from the paths the file is drawn with. */
+/** A stroke or shape as the page draws it, from the same paths the saved file is drawn with. */
 function Drawn({ mark, sizes }: { mark: DrawnMark; sizes: Sizes }) {
   const color = COLORS[mark.color]
   if (mark.kind === "pen")
@@ -58,14 +58,13 @@ function Drawn({ mark, sizes }: { mark: DrawnMark; sizes: Sizes }) {
   )
 }
 
-// A pin is this tall and wide on the page at any zoom; what is written to it opens this far beside it.
+// A pin's size on the page at any zoom, and how far beside it its comment opens.
 const PIN = 22
 const GAP = 8
-// The field a new comment is typed in, and the card an earlier one is changed or deleted in.
 const FIELD_WIDTH = 240
 const CARD_WIDTH = 256
 
-/** Ink or white, whichever reads on `background` (a #rrggbb color). */
+/** Ink or white, whichever has more contrast on `background` (a #rrggbb color). */
 function inkOn(background: string) {
   const [r, g, b] = [1, 3, 5].map((at) => {
     const value = parseInt(background.slice(at, at + 2), 16) / 255
@@ -80,8 +79,8 @@ function inkOn(background: string) {
   return inkContrast > whiteContrast ? "#0d0d0d" : "#ffffff"
 }
 
-/** A comment's pin: a bubble with its number, in the theme's light accent (its notes sit on pictures, mostly light),
- * its pointed corner on the spot it is about, where the comment tool's pointer had it (bubbleCursor). */
+/** A comment's pin: a numbered bubble in the light accent (pictures are mostly light), its pointed corner on the
+ * comment's spot (bubbleCursor). */
 function Pin({
   number,
   at,
@@ -120,13 +119,13 @@ function Pin({
   )
 }
 
-/** The comment tool's pointer: an empty pin, its point the spot it goes to. */
+/** The comment tool's pointer: an empty pin whose point marks the spot. */
 function bubbleCursor(accent: string) {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${PIN}" height="${PIN}"><path d="M0 ${PIN}H11A11 11 0 0 0 11 0A11 11 0 0 0 0 11V${PIN}Z" fill="${accent}"/></svg>`
   return `url("data:image/svg+xml,${encodeURIComponent(svg)}") 0 ${PIN - 1}, crosshair`
 }
 
-/** The pen's pointer: a dot of its colour as wide as its line on screen, ringed in white to show on a dark picture. */
+/** The pen's pointer: a dot in its color, as wide as its line on screen, ringed in white to show on dark pictures. */
 function dotCursor(color: string, line: number) {
   const dot = Math.max(6, 2 * Math.round(line / 2))
   const middle = dot / 2 + 1
@@ -136,9 +135,8 @@ function dotCursor(color: string, line: number) {
 
 type Note = { id: string | null; at: Point; value: string }
 
-/** What is written to a pin, beside it: a new comment in one rounded line with its own button to keep it, or an
- * earlier one in a card that also deletes it. Enter keeps it and Shift+Enter starts a new line; Esc leaves it as it
- * was; while a character is being composed (an input method), its keys are its own. */
+/** A pin's comment beside it: a new one is a rounded line with a save button; an earlier one opens in a card that can
+ * also delete it. Enter saves, Shift+Enter adds a line, Esc cancels; keys go to an input method while it composes. */
 function NoteField({
   note,
   place,
@@ -189,14 +187,14 @@ function NoteField({
         placeholder={t.markup.commentPlaceholder}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={keys}
-        // Never under 16 on a phone, which zooms the page in for a smaller field.
+        // At least 16px, or phones zoom the page in on the field.
         className={cn(
           "w-full resize-none bg-transparent text-base leading-5 outline-none placeholder:text-muted-foreground md:text-sm",
           card ? "px-2 pt-2" : "h-5 overflow-hidden"
         )}
       />
       {!card && (
-        // As the composer's send: a phone's keyboard may show no Return to keep it with.
+        // A phone keyboard may have no Return key to save with.
         <Button
           size="icon-sm"
           className="size-7 shrink-0 rounded-full bg-(--theme-accent) text-background hover:bg-(--theme-accent)/80"
@@ -235,12 +233,8 @@ function NoteField({
   )
 }
 
-/**
- * The picture, fitted to its place, with its marks drawn over it in its own pixels. Zoomed with ⌘ or Ctrl and the
- * wheel (a trackpad's pinch), or two fingers, and moved once zoomed in. While marking up, the pointer draws with the
- * tool: a stroke, a shape dragged out, or a comment where it taps, a numbered pin whose words go with the message;
- * a pin opens what is written to it, to change or delete. A mark is taken back by undoing it.
- */
+/** The picture fitted to its space, marks drawn over it in picture pixels. Zooms with ⌘/Ctrl and the wheel, a pinch
+ * or two fingers, and pans once zoomed. While marking up, the pointer draws with the current tool. */
 export function MarkupStage({
   src,
   under,
@@ -254,8 +248,8 @@ export function MarkupStage({
   onWriting,
   ref,
 }: {
-  src: string | null // null until the file has come
-  under?: string // a small copy shown until it has
+  src: string | null // null until the file has loaded
+  under?: string // a small copy shown until then
   alt: string
   width: number
   height: number
@@ -263,8 +257,8 @@ export function MarkupStage({
   onMarkup: (markup: Markup) => void
   tool: Tool
   color: Color
-  onWriting: (writing: boolean) => void // whether a comment's words are typed and not yet kept
-  ref?: Ref<{ drop: () => void }> // lets a comment being written go unkept
+  onWriting: (writing: boolean) => void // whether a comment has unsaved text
+  ref?: Ref<{ drop: () => void }> // discards the comment being written
 }) {
   const t = useT()
   const editing = markup !== null
@@ -273,11 +267,11 @@ export function MarkupStage({
   const frame = useRef<HTMLDivElement>(null)
   const svg = useRef<SVGSVGElement>(null)
   const [room, setRoom] = useState({ width: 0, height: 0 })
-  // How far it is zoomed and moved, moved in shares of its shown size: a panel made wider keeps the same part in sight.
+  // The offset is a share of the shown size, so a wider panel keeps the same part in view.
   const [zoom, setZoom] = useState<View>(UNZOOMED)
   const [live, setLive] = useState<DrawnMark | null>(null)
   const [note, setNoteState] = useState<Note | null>(null)
-  // Read as it is now, by the keys and taps heard on the window while it is open.
+  // The current note, read by the window's key and tap listeners while it is open.
   const writing = useRef<Note | null>(null)
   const setNote = (next: Note | null) => {
     writing.current = next
@@ -324,7 +318,7 @@ export function MarkupStage({
   const marks = markup?.marks ?? []
   const comments = commentsOf(marks)
 
-  // Where the pointer is on the picture, in its pixels; and in the frame, for zooming about it.
+  // The pointer's position on the picture, in picture pixels, and in the frame, for zooming about it.
   const onPicture = (x: number, y: number): Point => {
     const rect = svg.current!.getBoundingClientRect()
     return [
@@ -336,19 +330,19 @@ export function MarkupStage({
     const rect = frame.current!.getBoundingClientRect()
     return [x - rect.left, y - rect.top]
   }
-  // A spot on the picture, on the frame as it is zoomed and moved.
+  // A spot on the picture, mapped onto the zoomed and panned frame.
   const onFrame = ([x, y]: Point): Point => [
     view.x + (x / width) * shownWidth * view.scale,
     view.y + (y / height) * shownHeight * view.scale,
   ]
-  // A comment's spot (in shares of the picture) on the frame.
+  // A comment's spot (as shares of the picture), mapped onto the frame.
   const pinned = ([x, y]: Point) => onFrame([x * width, y * height])
   const inSight = ([x, y]: Point) =>
     x >= 0 && x <= shownWidth && y >= 0 && y <= shownHeight
 
   const change = (next: Mark[]) => onMarkup(applied(markup!, next))
 
-  /** The comment being written kept: a new one with words added, an earlier one changed, or deleted if emptied. */
+  /** Save the comment being written: add a new one with text, update an edited one, or delete one left empty. */
   function saveNote() {
     const note = writing.current
     if (!note) return
@@ -376,9 +370,9 @@ export function MarkupStage({
     if (note?.id) change(marks.filter((mark) => mark.id !== note.id))
   }
 
-  // A comment is kept only by its button, Return or 儲存; any other way out of it leaves it as it was.
+  // A comment is saved only by its button, Return or 儲存. Any other way out leaves it unchanged.
   useImperativeHandle(ref, () => ({ drop: () => setNote(null) }))
-  // Words changed and not yet kept count as a change: closing the tab asks first, and the message waits for them.
+  // Unsaved comment text counts as a change: closing the tab asks first, and the message waits for it.
   const kept = note?.id
     ? comments.find((each) => each.id === note.id)?.text
     : ""
@@ -387,8 +381,8 @@ export function MarkupStage({
   useEffect(() => tell(typed), [typed])
   useEffect(() => () => tell(false), [])
 
-  // ⌘/Ctrl and the wheel zoom about the pointer; once zoomed in, the wheel alone moves it. Over the pins and what is
-  // written to one too, and the room around the picture. Not passive, so the page doesn't zoom or scroll instead.
+  // ⌘/Ctrl plus the wheel zooms about the pointer. Once zoomed in, the wheel alone pans. This also works over the pins,
+  // an open comment, and the space around the picture. Not passive, so the page doesn't zoom or scroll instead.
   const wheel = useEffectEvent((event: WheelEvent) => {
     if (event.ctrlKey || event.metaKey) {
       event.preventDefault()
@@ -439,14 +433,12 @@ export function MarkupStage({
     return () => window.removeEventListener("keydown", press)
   }, [editing])
 
-  // While a comment is written, wherever the focus went (a button pressed meanwhile leaves it open): Esc or a tap
-  // beside it in the panel leaves it as it was, Return keeps it. A tap out of the panel (into the composer) leaves it
-  // open, still to be kept.
+  // While a comment is open, wherever focus is, Esc or a tap beside it in the panel closes it unchanged and Return
+  // saves it. A tap outside the panel (the composer) leaves it open.
   const overlay = useRef<HTMLDivElement>(null)
   const noteKey = useEffectEvent((event: KeyboardEvent) => {
     if (event.isComposing || event.keyCode === 229) return
-    // A field's keys and an open menu's (Enter picks, Esc closes it) are their own, and so is Enter on a pin (it opens)
-    // or on the card's buttons.
+    // Leave keys meant for a field, an open menu, a pin (Enter opens it) or the card's buttons.
     const target = event.target as Element
     if (
       target.closest(
@@ -494,7 +486,7 @@ export function MarkupStage({
     pointers.current.set(event.pointerId, [event.clientX, event.clientY])
     const [a, b] = [...pointers.current.values()]
     if (b) {
-      // Two fingers: the stroke under way is dropped, and they zoom and move the picture.
+      // Two fingers: drop the stroke under way, and zoom and pan the picture.
       setLive(null)
       gesture.current = {
         kind: "pinch",
@@ -514,10 +506,9 @@ export function MarkupStage({
       return
     }
     event.preventDefault()
-    // The picture takes the keyboard from the tool just clicked, so a key (Shift, to keep a shape square) lights no
-    // ring on that button.
+    // Move focus off the clicked tool button, so a key (Shift keeps a shape square) shows no focus ring on it.
     frame.current!.focus({ preventScroll: true })
-    // A tap beside a comment being written leaves it as it was, and does nothing else.
+    // A tap beside an open comment closes it unchanged and does nothing else.
     if (writing.current) {
       setNote(null)
       return
@@ -612,9 +603,9 @@ export function MarkupStage({
     }
     if (!live) return
     setLive(null)
-    // Left while drawing (Esc, Return): there is no markup to keep it in.
+    // Markup was left while drawing (Esc, Return), so there is nothing to add the mark to.
     if (!markup) return
-    // A shape needs some size to be kept; a tap leaves none.
+    // A shape needs some size to be kept; a tap gives none.
     if (
       live.kind === "pen" ||
       Math.hypot(live.to[0] - live.from[0], live.to[1] - live.from[1]) >
@@ -623,9 +614,8 @@ export function MarkupStage({
       change([...marks, live])
   }
 
-  // Where what is written to a pin opens: beside it, on its right, or its left where the panel has no room; level
-  // with its middle, but kept within the room the picture has, clear of the tabs above and the bar below. It is moved
-  // up or down by its own height (a share of it), so it needs no measuring.
+  // A pin's comment opens to its right, or left without room, level with the pin but clear of the tabs and bar. It
+  // shifts by a share of its own height (a CSS translate), so it needs no measuring.
   const notePlace = (at: Point, wide: number) => {
     const [x, y] = pinned(at)
     const spare = (room.width - shownWidth) / 2
@@ -635,7 +625,7 @@ export function MarkupStage({
         ? right
         : Math.max(-spare + GAP, x - GAP - wide)
     const top = y - PIN / 2
-    const below = (room.height - shownHeight) / 2 // the room above the picture and below it, each
+    const below = (room.height - shownHeight) / 2 // the space above the picture, and the same below
     return {
       left,
       top,
@@ -694,7 +684,7 @@ export function MarkupStage({
                 className="pointer-events-none absolute inset-0 size-full"
               />
             )}
-            {/* Fades in over the small copy, or the empty frame, once decoded. */}
+            {/* Fades in over the small copy, or the empty frame, once loaded. */}
             {src && (
               <img
                 key={src}
@@ -719,7 +709,7 @@ export function MarkupStage({
             </svg>
           </div>
         </div>
-        {/* Over the picture and not cut by its edge, at one size at any zoom: the pins, and what is written to one. */}
+        {/* Over the picture, not clipped by its edge, and one size at any zoom: the pins and an open comment. */}
         <div ref={overlay} className="pointer-events-none absolute inset-0">
           {pins
             .filter((pin) => inSight(pinned(pin.at)))

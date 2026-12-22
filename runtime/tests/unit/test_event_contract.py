@@ -1,4 +1,4 @@
-"""The runtime emits the same v7 event contract the web projects, without reading prose: a turn's log, its task's
+"""The runtime emits the same event contract the web projects, without reading prose: a turn's log, its task's
 and the next turn's."""
 
 import json
@@ -7,14 +7,14 @@ from typing import get_args
 
 from langchain_core.messages import AIMessage, HumanMessage
 
-from computer_use.files.media import MEDIA_TYPES
 from computer_use.tools.desktop import desktop_tools, reply
+from computer_use.files.media import MEDIA_TYPES
 from computer_use.storage import FORMAT, TASK
 from computer_use.computers import Frame
 from computer_use.desktop.actions import ACTIONS, BATCHABLE, CLICKS, CONFIRMABLE, KEYBOARD, NO_CONFIRMATION
 from computer_use.desktop.executor import ActionResult
 from computer_use.events import ActionReason, CONFIRM_FIELDS, NoteCode, shown_args
-from computer_use.storage import supported
+from computer_use.storage import media_name, supported
 from computer_use_cli.render import line
 from conftest import control_file
 from conftest import read_events, run_dir
@@ -33,7 +33,7 @@ def test_cli_and_runtime_show_the_same_action_arguments():
 
 
 async def test_shared_web_fixture_matches_runtime_writers(settings):
-    records = json.loads((Path(__file__).parents[1] / "fixtures/events-v7.json").read_text())["records"]
+    records = json.loads((Path(__file__).parents[1] / f"fixtures/events-v{FORMAT}.json").read_text())["records"]
     for events in records:
         start = events[0]
         log = await new_log(settings.data_dir)
@@ -68,8 +68,13 @@ async def written_as_in(settings, log, events: list[dict]) -> None:
             call = {"id": event["id"], "name": event["tool"], "args": event["args"]}
             await log.action(call, result, event.get("agent"))
             written = read_events(run_dir(settings, log.run))[-1]
-            for field in ("tool", "id", "args", "n", "status", "result", "reason", "screenshot"):
+            for field in ("tool", "id", "args", "n", "status", "result", "reason"):
                 assert written[field] == event[field], field
+            # A screenshot is named by its bytes, which differ by platform: kept or not, and under its content's name.
+            if (name := written["screenshot"]) is None or event["screenshot"] is None:
+                assert name == event["screenshot"]
+            else:
+                assert name == media_name(await log.store.get_media(log.thread, name), "png")
             assert written["message"]["data"]["artifact"]["reason"] == reason
         elif event["type"] == "task":
             log.task(event["id"], event["agent"], event["brief"], event["title"], event["record"])
@@ -100,8 +105,7 @@ async def written_as_in(settings, log, events: list[dict]) -> None:
                  "mime_type": types[each["file"].rsplit(".", 1)[1]], "filename": each["name"]}
                 for each in event["attachments"]
             ]
-            await log.input(HumanMessage(content=[{"type": "text", "text": "See these."}, *attached]), "message",
-                            event.get("agent"))
+            await log.input(HumanMessage(content=[{"type": "text", "text": "See these."}, *attached]), event.get("agent"))
             written = read_events(run_dir(settings, log.run))[-1]
             assert (written.get("agent"), written["attachments"]) == (event.get("agent"), event["attachments"])
         else:

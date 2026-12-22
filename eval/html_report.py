@@ -1,10 +1,8 @@
-"""Render eval results as a single HTML comparison of code versions and models.
+"""Render eval results as a single HTML page comparing code versions and models.
 
-Pass rates exclude ungraded runs. Each task uses its latest attempt that passed
-setup. Embedded thumbnails link to full screenshots relative to eval/results,
-so keep the report there. Two versions are compared by their results, saying
-whether their prompts or the rest of their code differ; when only the prompts
-do, the page shows how they changed, from the source kept with each version."""
+Pass rates exclude ungraded runs, and each task uses its latest attempt that passed setup. Thumbnails link to
+screenshots relative to eval/results, so keep the report there. The page says whether two versions' prompts or other
+code differ, and shows the prompt diff when only the prompts do."""
 
 import base64
 import difflib
@@ -25,8 +23,7 @@ def lines_of_log(log: Path) -> list[dict]:
 
 
 def read_events(run: Path) -> list[dict]:
-    """A copied run's complete events, as `computer-use export` writes them: of every log of its session (a folder
-    each, its turns' and its tasks'), in the order written, each with the id of its log ("log")."""
+    """All events of an exported run, merged across its logs in the order written, each with its log's id as "log"."""
     if not run.is_dir():
         return []
     logged = [(event["time"], n, i, event | {"log": log.name})
@@ -36,31 +33,27 @@ def read_events(run: Path) -> list[dict]:
 
 THUMB_WIDTH = 480
 MODEL = "model"
-# Where in runtime/src the runtime keeps everything its agents are told, apart from its tools: a version's prompts are
-# named by this folder's contents, and the rest of its code by everything else (eval.py).
+# Everything the agents are told apart from their tools. eval.py hashes it as a version's prompts, the rest as code.
 PROMPTS = "computer_use/prompts"
 
 
 def version_key(version: dict) -> str:
-    """A version's name, the folder in eval/results its runs go to (eval.py): its short commit, and for changes not
-    committed, a digest of the source it ran, so each set of changes is a version of its own."""
+    """A version's name and results folder: the short commit, plus a source digest if there are uncommitted changes."""
     return version["commit"][:7] + (f"-{version['source'][:6]}" if version["dirty"] else "")
 
 
 def version_title(version: dict) -> str:
-    """What a version is called: the note the eval was given for it, else its commit's subject, saying when it has
-    changes not committed."""
+    """A version's title: the eval's note for it, else its commit subject, marked when it has uncommitted changes."""
     return version.get("note") or version["subject"] + (" + changes not committed" if version["dirty"] else "")
 
 
 def side(row: dict) -> str:
-    """What a run is compared as, in the report and the terminal's summary (eval.py): its version with its agents'
-    models, so two models on one version are two sides."""
+    """The side a run is compared on, here and in eval.py's summary: its version plus its agents' models."""
     return f"{version_key(row['version'])} {row['model']}"
 
 
 def versions(rows: list[dict], results: Path) -> dict:
-    """Each version's record, by its name: its version.json in `results`, with its title."""
+    """Each version's version.json from `results`, plus its title, keyed by version name."""
     found = {}
     for row in rows:
         name = version_key(row["version"])
@@ -75,8 +68,7 @@ def lines_of(path: Path) -> list[str]:
 
 
 def changes(old: Path, new: Path) -> list[dict]:
-    """The files that differ between two folders, each with its diff, old as - and new as +, and how many lines it adds
-    and removes."""
+    """The files that differ between two folders, with their diffs (old -, new +) and added and removed line counts."""
     names = {path.relative_to(root).as_posix() for root in (old, new) for path in root.rglob("*") if path.is_file()}
     found = []
     for name in sorted(names):
@@ -92,8 +84,7 @@ def changes(old: Path, new: Path) -> list[dict]:
 
 
 def prompt_diffs(versions: dict[str, dict], results: Path) -> dict[str, list[dict]]:
-    """How the prompts changed from one version to another, for every two whose only difference is their prompts, by
-    their names as "from to"; from the source kept in each version's folder."""
+    """Prompt diffs, keyed "from to", for each pair of versions that differ only in prompts, from their kept source."""
     return {
         f"{a} {b}": changes(results / a / "src" / PROMPTS, results / b / "src" / PROMPTS)
         for a, b in itertools.permutations(versions, 2)
@@ -126,14 +117,14 @@ def screen(path: Path | None, report_dir: Path) -> dict | None:
 
 
 def end_screen(run: Path, logged: str | None) -> Path | None:
-    """Where the export put the run's last screen, named by its logs: in the folder of the last log with that name
-    (each log numbers its own screens, and logs sort in the order they began)."""
+    """Find the run's last screen in the export by its logged name. Files are named by their content, so several logs
+    can hold the same one; any copy will do."""
     found = sorted(run.rglob(logged)) if logged else []
     return found[-1] if found else None
 
 
 def run_data(row: dict, report_dir: Path) -> dict:
-    """What the page needs of one run (a result.json with its folder `dir`, `grade` line and `verdict`)."""
+    """The page's data for one run. `row` is a result.json plus its folder `dir`, `grade` line and `verdict`."""
     folder, version = row["dir"], version_key(row["version"])
     data = {
         "id": f"{version}/{folder.parent.name}/{folder.name}", "started": row["started"], "task": row["task"],

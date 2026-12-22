@@ -1,5 +1,5 @@
 """Files under a folder, each key a path below it. Reads and writes stay on the event loop (milliseconds even for the
-largest attachment); erasing a prefix runs in a worker thread."""
+largest attachment); erasing a prefix runs in a thread."""
 
 import asyncio
 import shutil
@@ -8,7 +8,7 @@ from pathlib import Path, PurePosixPath
 
 
 def atomic_write(path: Path, data: bytes) -> None:
-    """Publish complete bytes by rename. Each writer owns its temporary file."""
+    """Writes a temporary file per writer and renames it into place, so readers never see partial data."""
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}")
     try:
@@ -30,6 +30,9 @@ class LocalFileStore:
 
     async def put(self, key: str, data: bytes) -> None:
         atomic_write(self._path(key), data)
+
+    async def exists(self, key: str) -> bool:
+        return self._path(key).is_file()
 
     async def get(self, key: str) -> bytes:
         try:

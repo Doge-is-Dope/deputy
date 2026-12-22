@@ -59,27 +59,19 @@ import { mergeSession } from "@/lib/logs"
 import { openSettings } from "@/lib/settings"
 import { runningTask, stepUnderWay, type Task } from "@/lib/thread"
 
-// After the pill switches, its button ignores clicks this long: the return button appears where the takeover
-// button was, so a double click would otherwise take over and hand control straight back.
+// After the pill switches, its button ignores clicks this long, so a double click can't take over and hand back.
 const SWITCH_LOCK_MS = 1000
-// A takeover the runtime answers within this (most do: the agent holds the desktop only while it sends an input)
-// goes straight to the user's pill; a slower one shows that it is under way.
+// A takeover confirmed within this goes straight to the user's pill; a slower one shows that it's under way.
 const TAKING_AFTER_MS = 250
-// Holding the expand button this long shows the live view full screen.
 const HOLD_MS = 500
-// The picture coming in: what covered the screen fades away, and the pill fades in below it.
+// When the video arrives, the cover over the screen fades out over this time, and the pill fades in below it.
 const REVEAL_MS = 200
-// How long the desktop stays unavailable before the user is asked to report it: most problems clear up on their own
-// within seconds (a restart, a dropped connection), and a report of one of those is noise.
+// How long the desktop can be down before the user is asked to report it. Most problems clear within seconds.
 const REPORT_AFTER_MS = 30_000
 
-// When control changes hands the pill changes in one continuous motion rather than in steps: the label and the button
-// morph to their new widths at once, on index.css's --ease-in-out (WAAPI can't read the variable), slow at
-// both ends so the words they share never jolt (RESIZE). What leaves blurs away at once (ROLL_OUT, on --ease-out, so
-// it is mostly gone within its first frames) and what comes in rises out of a blur right behind it (ROLL_IN), so the two
-// meet only while both are blurred and read as one word turning into the next, never two words side by side; for a
-// label that grows, a little later, once there is about room for it (ROLL_IN_LATE_MS), since a label has no edge to
-// clip it at.
+// On a control change, label and button resize together (RESIZE) on index.css's --ease-in-out (WAAPI can't read CSS
+// variables). Old text blurs out fast (ROLL_OUT, on --ease-out); new text rises from a blur just behind (ROLL_IN). A
+// growing label rolls in later (ROLL_IN_LATE_MS), once there is room, since nothing clips its overflow.
 const EASE_OUT = "cubic-bezier(0.23, 1, 0.32, 1)"
 const EASE_IN_OUT = "cubic-bezier(0.77, 0, 0.175, 1)"
 const ROLL_RISE = 3
@@ -100,11 +92,7 @@ const RESIZE: KeyframeAnimationOptions = {
   easing: EASE_IN_OUT,
 }
 
-/**
- * Classes for one of the texts that take turns in one place (data-text, rolled over by LiveView): the shown one is
- * laid out and sets the size, the others lie over it, hidden; centered in the button, and in the label at its end,
- * next to the button.
- */
+/** Classes for a text sharing a spot (data-text): the shown one sets the size, the others sit hidden on top. */
 function slot(shown: boolean, place: "center" | "end") {
   return cn(
     "flex shrink-0 items-center gap-2",
@@ -121,7 +109,7 @@ function ControlActionIcon({
   busy: boolean
   children: ReactNode
 }) {
-  // After a moment, so a quick answer shows no spinner at all.
+  // The spinner fades in after a delay, so a quick answer shows none.
   const fade =
     "absolute inset-0 flex items-center justify-center transition-[opacity,filter] duration-200 ease-(--ease-out)"
   return (
@@ -150,11 +138,8 @@ function ControlActionIcon({
   )
 }
 
-/**
- * That the desktop can't be used, in words for whoever uses it, who can't fix it; and once that has lasted, what to
- * send to someone who can: details to copy, with the code that says what is wrong. Mounted while one problem lasts
- * (keyed by its code), so it knows when that began.
- */
+/** Says plainly that the desktop can't be used; if it lasts, offers details to copy with the problem's code. Keyed
+ * by that code, so it remounts per problem and knows when it began. */
 function Unavailable({ problem }: { problem: Problem }) {
   const t = useT()
   const began = useRef<Date | null>(null)
@@ -216,7 +201,7 @@ function Unavailable({ problem }: { problem: Problem }) {
   )
 }
 
-/** No computer connected. Not an error: it sends the user to the settings, where one is added or connected. */
+/** No computer is connected. Not an error, so it only points to the settings. */
 function NoComputer() {
   const t = useT()
   return (
@@ -228,7 +213,7 @@ function NoComputer() {
         size="sm"
         className="mt-2"
         onClick={() => {
-          // The settings open on the page, which can't be seen while the live view is full screen.
+          // Settings open on the page, which is hidden while the live view is full screen.
           if (document.fullscreenElement) void document.exitFullscreen()
           openSettings("computers")
         }}
@@ -239,22 +224,17 @@ function NoComputer() {
   )
 }
 
-/**
- * What the agent using the desktop is doing, over the screen's top edge: its step under way, or that it is thinking
- * about the next one, and how long it has worked, as the conversation's work group shows it. The live view can cover
- * the conversation (on a phone, or expanded), so it says it too. From the run's own events, whichever conversation it
- * is in; nothing while no work is under way. It goes as the takeover's tint comes and comes back as the tint drains
- * (`shown`: the agent has the desktop, and no step of it waits for the user's approval), the frame's place and its own
- * meeting at the top. Back, its timer stays stopped till the run's log says how long the user had the desktop.
- */
+/** What the desktop agent is doing and for how long, repeated from the work group since the live view can cover the
+ * conversation. Hidden while the takeover tint is in. `shown`: the agent has the desktop and no step awaits approval.
+ * On return the timer stays stopped until the run's log says how long the user had the desktop. */
 function WorkNow({
   task,
   shown,
   userSince,
 }: {
-  task: Task | null // the run's task under way
+  task: Task | null
   shown: boolean
-  userSince: number | null // the user has had the desktop since then, by the status
+  userSince: number | null // when the user took the desktop, per the status
 }) {
   const { worked } = useTaskClock(task, userSince, task !== null)
   const doing = useDoingNow(task)
@@ -274,13 +254,8 @@ function WorkNow({
   )
 }
 
-/**
- * The desktop as it is now, streamed over WebRTC. While the agent has control it is only to watch; once the
- * user takes over, their mouse and keyboard reach the desktop, until they return it.
- *
- * Covering the conversation (expanded, full screen, or on a phone), it also asks the step the conversation waits for
- * the user to approve (`approval`), which the composer can't be seen asking.
- */
+/** The live desktop over WebRTC; the user's mouse and keyboard reach it after a takeover. When it covers the
+ * conversation it also asks for approvals, since the composer is out of sight. */
 export function LiveView({
   status,
   desktop,
@@ -297,18 +272,18 @@ export function LiveView({
   className,
 }: {
   status: Status | null
-  desktop: DesktopStatus | null // the computer it shows; null while none is connected
+  desktop: DesktopStatus | null // null while no computer is connected
   offline: boolean
-  /** Ask for control or give it back; true once the runtime has done it. */
+  /** Ask for control or give it back. Resolves true once the runtime has done it. */
   onTakeover: () => Promise<boolean>
   onReturn: () => Promise<boolean>
-  /** The user took over outside the live view (the composer, a notice): the keyboard goes to the desktop. */
+  /** Set when the user took over from outside the live view (the composer, a notice), to move the keyboard there. */
   focusScreen?: boolean
   onScreenFocused?: () => void
   approval?: Approval | null
   onAnswer?: (decision: Decision, note: string) => Promise<boolean> // true once answered
   onClose?: () => void
-  /** On a side panel: whether it fills the page, and how to switch. */
+  /** In a side panel: whether it fills the page, and the toggle. */
   expanded?: boolean
   onExpand?: () => void
   className?: string
@@ -316,7 +291,7 @@ export function LiveView({
   const t = useT()
   const root = useRef<HTMLElement>(null)
   const fullscreen = useFullscreen(root)
-  // Beside the conversation, the composer asks for an approval; covering it, the live view does.
+  // Beside the conversation, the composer asks for approvals. When the live view covers it, the live view asks.
   const approval = !onExpand || expanded || fullscreen ? asked : null
   const owner = desktop?.control.owner ?? "agent"
   const user = owner === "user"
@@ -324,8 +299,7 @@ export function LiveView({
     status?.ice_servers ?? null,
     desktop?.id ?? null
   )
-  // The run at work, from its own events: the line over the screen says what it does, and while the agent on the
-  // desktop works out its next step (none under way), its pointer swings.
+  // The active run's events feed the line above the screen, and swing the pointer while the agent picks a step.
   const active = desktop?.active ?? null
   const log = useRunLog(active)
   const events = useMemo(
@@ -335,8 +309,7 @@ export function LiveView({
   )
   const task = runningTask(useThread(events))
   const thinking = task?.agent === "computer" && !stepUnderWay(task)
-  // The control the user asked for, until the runtime answers. The pill shows who has control, so its words change
-  // once, when the runtime says so.
+  // The owner asked for, until the runtime answers. The pill shows the actual owner, so its words change only once.
   const [pending, setPending] = useState<Owner | null>(null)
   const [slow, setSlow] = useState(false)
   const lockedUntil = useRef(0)
@@ -346,11 +319,10 @@ export function LiveView({
     lastShown.current = owner
     lockedUntil.current = performance.now() + SWITCH_LOCK_MS
   }, [owner])
-  // A takeover or return that didn't happen, said over the screen for a moment; and a takeover that did, after which
-  // the keyboard goes to the desktop.
+  // A failed takeover or return, flashed over the screen. `tookOver` moves the keyboard to the desktop.
   const [failed, setFailed] = useFlash<Owner>(NUDGE_MS)
   const [tookOver, setTookOver] = useState(false)
-  /** Ask for control, unless the pill has only just switched. `at` is the click's time (performance.now's clock). */
+  /** Ask to change control, unless the pill has only just switched. `at` is the click's time (performance.now). */
   const request = async (
     next: Owner,
     ask: () => Promise<boolean>,
@@ -374,25 +346,24 @@ export function LiveView({
     setSlow(false)
   }
   const waiting = pending === "user"
-  // What the pill says: who has control, or, while a slow takeover waits on the runtime, only the button, saying so.
+  // What the pill shows: who has control, or only a "taking over" button while a slow takeover waits on the runtime.
   const face = waiting && slow && !user ? "taking" : owner
 
   const problem = problemOf(desktop, offline)
-  // The runtime answers and has no computer connected.
   const none = !!status && !offline && !desktop
-  // Not while the desktop can't be reached: the screen says so, and nothing typed there would arrive.
+  // Input is off while the desktop can't be reached. The screen says so, and nothing typed would arrive.
   const interactive = user && state === "live" && !problem
-  // Why there is no picture, over the screen; once there is one it fades away.
+  // Says why there is no video; fades once it arrives.
   const [covered, uncovering] = usePresence(
     !!problem || state !== "live",
     REVEAL_MS
   )
 
-  // The canvas where the browser can draw it, chosen before first paint; else a plain ring (index.css).
+  // Draw the frame on a canvas where the browser can (decided before first paint), else a plain ring (index.css).
   const [liquid] = useState(canDrawLiquid)
   const stage = useRef<HTMLDivElement>(null)
   const pill = useRef<HTMLDivElement>(null)
-  // The pill's own button: the tab the liquid takeover is drawn round, and the text that rolls with the label.
+  // The pill's button. The liquid frame draws its tab around it, and its text rolls along with the label's.
   const control = useRef<HTMLButtonElement>(null)
   const keyboard = useRef<HTMLTextAreaElement>(null)
   const screenBox = useRef<HTMLDivElement>(null)
@@ -412,14 +383,12 @@ export function LiveView({
       surface.current = null
     }
   }, [liquid])
-  // Nobody operates a desktop that can't be reached, so no frame then.
+  // No frame while the desktop can't be reached, since nobody is operating it.
   const framed = !problem && user
   useLayoutEffect(() => surface.current?.setTarget(framed), [framed])
 
-  // Roll label and button text when the face changes. Each text keeps its own color (white on the tint), so none
-  // changes color in place. Measure widths before the switch; interrupted animations resume from their current text
-  // positions and widths. While a takeover waits the label has no text, so it narrows away and the button glides to
-  // the middle of the pill; once it is through the label opens again round the new words.
+  // Roll the label and button texts when the face changes. Widths are measured before the switch; interrupted
+  // animations resume where they are. While a takeover waits the label is empty, so the button glides to the middle.
   const label = useRef<HTMLSpanElement>(null)
   const widths = useRef<number[]>([])
   const resizes = useRef<Animation[]>([])
@@ -437,7 +406,7 @@ export function LiveView({
       return
     }
     sizedFor.current = face
-    // Switched again mid-resize: from the widths it has got to.
+    // If it switched again mid-resize, start from the current widths.
     const before = resizing ? measure() : widths.current
     for (const animation of resizes.current) animation.cancel()
     resizes.current = []
@@ -445,7 +414,7 @@ export function LiveView({
     // With motion reduced the texts only fade, and the widths change at once.
     const reduced = reducedMotion()
     parts.forEach((part, i) => {
-      // A label may narrow to nothing and open from it, while a takeover waits.
+      // While a takeover waits, the label may narrow to nothing and later open from it.
       const [from, to] = [before[i], widths.current[i]]
       if (reduced || !part || from === undefined || from === to) return
       resizes.current.push(
@@ -499,7 +468,7 @@ export function LiveView({
     }
   })
 
-  // One button in the corner: to expand or shrink it where it can be, else to close it; full screen, an X to leave it.
+  // Full screen, the corner button leaves full screen. Otherwise it expands or shrinks the panel, or else closes it.
   const corner = fullscreen
     ? {
         label: t.liveView.exitFullscreen,
@@ -517,10 +486,10 @@ export function LiveView({
           onClick: onClose,
           pressed: undefined,
         }
-  // Held, the expand button shows it full screen instead, where the page can be (not on an iPhone).
+  // Holding the expand button shows the live view full screen instead, where the browser allows it (not on iPhone).
   const holds = !!onExpand && !fullscreen && document.fullscreenEnabled
   const hold = useHoldForFullscreen(root, holds)
-  // Full screen it is dark all round, in the dark theme chosen, as a film is.
+  // Full screen always uses the chosen dark theme, like a film.
   const dark = useAppearance().themes.dark
 
   return (
@@ -545,8 +514,7 @@ export function LiveView({
             )
           }
           {...hold.handlers}
-          // A press leaves the keyboard where it was (on the desktop, taken over), and no ring on the button at the
-          // next key.
+          // Keep focus where it was (the desktop, during a takeover), so the next key shows no focus ring here.
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => {
             if (!hold.held()) corner.onClick()
@@ -554,8 +522,7 @@ export function LiveView({
         />
       )}
 
-      {/* data-control drives the takeover frame and pill styles in index.css; unset while the desktop can't be
-        reached, since then nobody is operating it. */}
+      {/* data-control drives the takeover styles in index.css; unset while the desktop can't be reached. */}
       <div
         ref={stage}
         data-control={problem ? undefined : owner}
@@ -567,9 +534,8 @@ export function LiveView({
           none && "invisible"
         )}
       >
-        {/* The screen, as wide as the panel allows while it still fits its height, less the stage's padding, the
-          line over it and the pill (12rem; 8rem full screen, where the stage pads less), and a step to approve
-          (5rem). Isolated, so the takeover's layers stack within it: screen, pill background, tint, pill text. */}
+        {/* As wide as fits the height left by the stage's padding, the line above, the pill (12rem, or 8rem full
+          screen) and an approval bar (5rem). Isolated, so the layers stack: screen, pill background, tint, text. */}
         <div
           className="@container relative isolate mt-7.5 flex shrink-0 flex-col items-center"
           style={{
@@ -588,8 +554,8 @@ export function LiveView({
             />
           )}
           <div className="relative w-full">
-            {/* Square, as the desktop it shows is: none of it is cut off at the corners, and the frame round it (SCREEN_RADIUS
-              in liquid-takeover.ts) has no curve of the screen's to follow. */}
+            {/* Square like the desktop, so nothing is cut off and the frame (SCREEN_RADIUS in liquid-takeover.ts) has
+              no curve to follow. */}
             <div
               ref={screenBox}
               className="takeover-screen relative aspect-[16/10] overflow-hidden bg-neutral-950"
@@ -625,7 +591,7 @@ export function LiveView({
                   {problem ? (
                     <Unavailable key={problem.code} problem={problem} />
                   ) : (
-                    // After a moment, so a quick connection shows no spinner at all; once shown, it stays through retries.
+                    // Shown after a delay, so a quick connection shows no spinner. Once shown, it stays on retries.
                     <span className="flex flex-col items-center gap-2 transition-opacity delay-300 duration-200 ease-(--ease-out) starting:opacity-0">
                       <Spinner className="size-5" />
                       {state === "retrying"
@@ -638,15 +604,11 @@ export function LiveView({
             </div>
           </div>
 
-          {/* Hidden, not removed, while the desktop can't be reached, and while its video isn't in yet: the screen above
-            says why, nobody takes over a desktop they can't see, and keeping its space stops the screen from shifting
-            when the video comes in. The user's own control stays, though: handing back needs no sight of the screen,
-            and the agent waits on it. */}
+          {/* Hidden but keeping its space while the desktop is unreachable or has no video, so the screen doesn't
+            shift. With only the video missing, the user can still hand back: that needs no view. */}
           <div ref={pill} className="takeover-pill">
             <span aria-hidden className="takeover-pill-bg" />
-            {/* One label and one button for both owners, each holding every text (slot), so a switch rolls and resizes
-              them in place (the effect above) instead of swapping elements. The label's room on the left and its gap
-              to the button lie within its texts, so a label with none leaves the button in the middle of the pill. */}
+            {/* One label and one button hold every text (slot), so a switch rolls them in place. */}
             <span
               className={cn(
                 "relative z-[3] flex items-center transition-[opacity,visibility] duration-200 ease-(--ease-out)",
@@ -654,8 +616,7 @@ export function LiveView({
                   "invisible opacity-0"
               )}
             >
-              {/* Below 20rem the tab and its concave corners would outgrow the frame's straight bottom edge, so the pill
-                keeps only its button. */}
+              {/* Below 20rem the tab would outgrow the frame's straight bottom edge, so only the button shows. */}
               <span className="flex items-center text-sm whitespace-nowrap @max-xs:hidden">
                 {status ? (
                   <span
@@ -690,8 +651,8 @@ export function LiveView({
                   <span className="pr-3 pl-3.5">{t.liveView.connecting}</span>
                 )}
               </span>
-              {/* A touch screen's keyboard comes up only from here: a tap on the screen clicks the desktop and nothing
-                more. The tap must not take the focus from the field, or the keyboard would close as it opens. */}
+              {/* On touch screens only this button brings up the keyboard, since a tap on the screen just clicks the
+                desktop. The tap must not take focus from the field, or the keyboard would close as it opens. */}
               {interactive && (
                 <Button
                   size="icon-lg"
@@ -787,7 +748,7 @@ export function LiveView({
   )
 }
 
-/** Whether `root` is shown full screen; the browser's own Esc or a swipe can end it, so it is read from the page. */
+/** Whether `root` is full screen. The browser's own Esc or a swipe can end it, so this listens to the page. */
 function useFullscreen(root: RefObject<HTMLElement | null>) {
   const [fullscreen, setFullscreen] = useState(false)
   useEffect(() => {
@@ -799,10 +760,9 @@ function useFullscreen(root: RefObject<HTMLElement | null>) {
   return fullscreen
 }
 
-/** Press handlers for the expand button that show `root` full screen once it is held, and whether the press was a
- * hold, whose click then does nothing. The browser counts a mouse press as the user's own act, so full screen comes
- * while it is held; a touch counts only once lifted, so a held touch asks again then. The press may end anywhere:
- * full screen moves the button from under the pointer. */
+/** Expand-button handlers that show `root` full screen once held, plus `held()` to ignore the click after. A mouse
+ * press counts as a user gesture but a touch only once lifted, so a held touch asks again on release. The release is
+ * watched on the window, since full screen moves the button from under the pointer. */
 function useHoldForFullscreen(
   root: RefObject<HTMLElement | null>,
   enabled: boolean
@@ -823,7 +783,7 @@ function useHoldForFullscreen(
           cancel()
           if (held.current && !document.fullscreenElement)
             showFullscreen(root.current)
-          // After the click this release brings, if any.
+          // Reset after the click this release triggers, if any.
           setTimeout(() => (held.current = false))
         }
         window.addEventListener("pointerup", released, { once: true })
@@ -834,8 +794,8 @@ function useHoldForFullscreen(
   }
 }
 
-/** Show `root` full screen. There, Esc goes to the desktop like any other key, where the browser allows (Chrome and
- * Edge): holding it leaves full screen. */
+/** Show `root` full screen. Where the browser allows it (Chrome and Edge), Esc then goes to the desktop like any
+ * other key, and holding Esc leaves full screen. */
 function showFullscreen(root: HTMLElement | null) {
   const keyboard = (
     navigator as { keyboard?: { lock(keys: string[]): Promise<void> } }
@@ -846,8 +806,7 @@ function showFullscreen(root: HTMLElement | null) {
     .catch(() => {})
 }
 
-/** Mirror approval controls when the live view covers the composer.
- * Keep failed answers retryable; keyboard shortcuts and rejection notes stay in the composer. */
+/** Approval buttons for when the live view covers the composer; shortcuts and rejection notes stay there. */
 function ApprovalBar({
   approval,
   onAnswer,

@@ -1,6 +1,4 @@
-"""Model-facing desktop tools, batches and takeover requests.
-
-Input actions return a fresh screenshot; middleware.approvals holds the calls flagged for approval."""
+"""Desktop tools, batches and takeover requests. middleware.approvals holds the calls flagged for approval."""
 
 import json
 from collections.abc import Callable
@@ -24,7 +22,7 @@ def content(result: ActionResult) -> str | list[dict]:
 
 
 def reply(result: ActionResult, call_id: str, name: str) -> ToolMessage:
-    """The result as a tool message; its reason rides in the artifact, outside the text the model reads."""
+    """The reason code goes in the artifact, outside the text the model reads."""
     return ToolMessage(
         content=content(result), tool_call_id=call_id, name=name,
         status="success" if result.ok else "error", artifact={"reason": result.reason},
@@ -47,7 +45,7 @@ ConsequenceArg = Annotated[str | None, Field(description=(
 
 
 def batch_steps(schemas: dict[str, type[BaseModel]]) -> dict[str, type[BaseModel]]:
-    """Each batchable action's own arguments, refusing any other: a batch says once whether it needs approval."""
+    """Each batchable action's own arguments, rejecting others. The batch has its own confirmation fields."""
     return {
         name: create_model(name, __config__=ConfigDict(extra="forbid"), **{
             key: (field.annotation, field) for key, field in schemas[name].model_fields.items() if key not in CONFIRM_FIELDS
@@ -57,9 +55,8 @@ def batch_steps(schemas: dict[str, type[BaseModel]]) -> dict[str, type[BaseModel
 
 
 def batch_step_schema(steps: dict[str, type[BaseModel]]) -> dict:
-    """A batch step as one object per kind of action, with only that action's arguments. OpenAI makes tool schemas
-    strict, which has the model write every field an object has: one object shared by all actions filled each step
-    with nulls, a third of the computer agent's output (2026-11-01). Actions taking the same arguments share one."""
+    """One schema object per set of action arguments. Strict tool schemas make the model write every field, so one
+    shared object filled each step with nulls, a third of the computer agent's output (2026-11-01)."""
     kinds: dict[str, tuple[list[str], dict]] = {}
     for name, step in steps.items():
         schema = step.model_json_schema()
@@ -76,7 +73,7 @@ def batch_step_schema(steps: dict[str, type[BaseModel]]) -> dict:
 
 
 def desktop_tools(executor: Executor) -> list[BaseTool]:
-    """Anthropic's computer use actions (computer_toolset_20260801) as ordinary function tools, and a batch of them."""
+    """Anthropic's computer use actions (computer_toolset_20260801) as function tools, plus a batch."""
 
     async def run(name: str, call_id: str, **args) -> ToolMessage:
         return reply(await executor.run(name, args), call_id, name)
@@ -94,8 +91,7 @@ def desktop_tools(executor: Executor) -> list[BaseTool]:
         """
         return await run("zoom", call_id, region=region)
 
-    # The input tools take needs_confirmation and consequence for `middleware.approvals`, after their own arguments; neither
-    # reaches the executor.
+    # Input tools take needs_confirmation and consequence for `middleware.approvals`; neither reaches the executor.
     def click_tool(name: str, what: str) -> BaseTool:
         async def click(
             coordinate: PointArg | None = None,
@@ -254,7 +250,7 @@ def desktop_tools(executor: Executor) -> list[BaseTool]:
             name = step.get("action")
             if name not in steps:
                 raise ToolException(f"Nothing was sent: action {number} of {len(actions)}: {name!r} cannot be batched")
-            # The arguments a step leaves out come as null under a strict schema.
+            # Under a strict schema, arguments a step leaves out arrive as null.
             given = {key: value for key, value in step.items() if key != "action" and value is not None}
             try:
                 valid.append((name, steps[name].model_validate(given).model_dump()))
@@ -289,7 +285,7 @@ def desktop_tools(executor: Executor) -> list[BaseTool]:
     if executor.judge:
         tools.append(press_while)
     for each in tools:
-        each.handle_tool_error = True  # rejected input and computer errors reach the model as failed tool results
+        each.handle_tool_error = True  # rejected input and computer errors reach the model as failed results
     return tools
 
 

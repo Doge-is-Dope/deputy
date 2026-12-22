@@ -53,8 +53,7 @@ function useSidebar() {
   return context
 }
 
-// What a row needs to close the phone's sheet behind it. Apart from the rest, so opening and closing the sidebar on a
-// desktop does not render every row again.
+// What a row needs to close the phone's sheet, in its own context so toggling the sidebar doesn't re-render rows.
 type SidebarSheetProps = Pick<SidebarContextProps, "isMobile" | "setOpenMobile">
 
 const SidebarSheetContext = React.createContext<SidebarSheetProps | null>(null)
@@ -135,7 +134,7 @@ function SidebarProvider({
   )
 }
 
-/** On the left, collapsing to its icons on a desktop; a sheet on a phone. */
+/** The sidebar on the left. On a desktop it collapses to its icons; on a phone it is a sheet. */
 function Sidebar({
   className,
   children,
@@ -144,9 +143,9 @@ function Sidebar({
   width,
   ...props
 }: React.ComponentProps<"div"> & {
-  // On a phone, where the focus goes as its sheet closes; by default, back to its toggle.
+  // On a phone, where focus goes as its sheet closes. By default it returns to the toggle.
   finalFocus?: React.ComponentProps<typeof SheetContent>["finalFocus"]
-  // Open on a desktop, in px. Set here rather than on the wrapper, so a drag restyles the sidebar alone, not the page.
+  // The open width on a desktop, in px. Set here rather than on the wrapper, so a drag restyles only the sidebar.
   width?: number
 }) {
   const t = useT()
@@ -206,7 +205,7 @@ function Sidebar({
         )}
         {...props}
       >
-        {/* Clear, so the card's shadow shows through: the page is the sidebar's color already. */}
+        {/* Transparent, so the card's shadow shows through. The page is already the sidebar's color. */}
         <div
           data-sidebar="sidebar"
           data-slot="sidebar-inner"
@@ -250,7 +249,7 @@ function SidebarTrigger({
         <PanelLeftIcon open={open} className="size-5" />
         <span className="sr-only">{t.sidebar.toggle}</span>
       </TooltipTrigger>
-      {/* Named only while the sidebar is closed, like the rail's other buttons; open, it goes without saying. */}
+      {/* A tooltip only while the sidebar is closed, like the rail's other buttons. When open, it is self-evident. */}
       <TooltipContent side="right" hidden={open}>
         {t.sidebar.expand}
         <Kbd>{shortcutLabel(SIDEBAR_KEYBOARD_SHORTCUT)}</Kbd>
@@ -264,8 +263,8 @@ function SidebarInset({ className, ...props }: React.ComponentProps<"main">) {
     <main
       data-slot="sidebar-inset"
       className={cn(
-        // Beside the sidebar, a card 8 from the window's other edges (layout.md): a shadow in light, a line over its
-        // contents in dark. Squircle corners take a larger radius to look as round.
+        // Beside the sidebar, a card 8px from the window's other edges, with a shadow in light mode and a line over
+        // its contents in dark mode. Squircle corners need a larger radius to look as round.
         "relative isolate flex w-full flex-1 flex-col bg-background md:my-2 md:mr-2 md:h-[calc(100svh-1rem)] md:rounded-2xl md:shadow-[0_0_0_0.5px_rgb(0_0_0/0.05),0_0_8px_rgb(0_0_0/0.06)] md:[corner-shape:squircle] md:after:pointer-events-none md:after:absolute md:after:inset-0 md:after:z-30 md:after:rounded-[inherit] md:after:[corner-shape:inherit] md:supports-[corner-shape:squircle]:rounded-[2rem] dark:md:shadow-none dark:md:after:border dark:md:after:border-border",
         className
       )}
@@ -391,9 +390,9 @@ function SidebarMenuItem({ className, ...props }: React.ComponentProps<"li">) {
   )
 }
 
-// A row is 32 high, 40 where the pointer is a finger (layout.md).
+// 32px tall, 40px on touch. Highlighted while the pointer is anywhere on its item, trailing buttons included.
 const MENU_BUTTON =
-  "peer/menu-button group/menu-button flex w-full items-center gap-2.5 overflow-hidden rounded-md p-2 text-left text-sm whitespace-nowrap ring-sidebar-ring outline-hidden group-data-[collapsible=icon]:size-10! group-data-[collapsible=icon]:p-2.5! hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 active:bg-sidebar-accent active:text-sidebar-accent-foreground disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-open:hover:bg-sidebar-accent data-open:hover:text-sidebar-accent-foreground data-active:bg-sidebar-accent data-active:text-sidebar-accent-foreground [&_svg]:size-5 [&_svg]:shrink-0 [&>span:last-child]:truncate h-8 pointer-coarse:h-10"
+  "peer/menu-button group/menu-button flex w-full items-center gap-2.5 overflow-hidden rounded-md p-2 text-left text-sm whitespace-nowrap ring-sidebar-ring outline-hidden group-data-[collapsible=icon]:size-10! group-data-[collapsible=icon]:p-2.5! hover:bg-sidebar-accent hover:text-sidebar-accent-foreground group-hover/menu-item:bg-sidebar-accent group-hover/menu-item:text-sidebar-accent-foreground focus-visible:ring-2 active:bg-sidebar-accent active:text-sidebar-accent-foreground disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-open:hover:bg-sidebar-accent data-open:hover:text-sidebar-accent-foreground data-active:bg-sidebar-accent data-active:text-sidebar-accent-foreground [&_svg]:size-5 [&_svg]:shrink-0 [&>span:last-child]:truncate h-8 pointer-coarse:h-10"
 
 function SidebarMenuButton({
   render,

@@ -2,8 +2,7 @@ import { cn } from "cn"
 
 import { isComposing } from "@/lib/keys"
 
-/** A name edited in place over its row, all of it chosen: Enter or leaving the field saves, Esc cancels. Enter or
- * Esc while an input method is composing is the input method's. */
+/** A name edited in place over its row. While an input method is composing, Enter and Esc belong to it. */
 export function NameField({
   value,
   label,
@@ -25,7 +24,7 @@ export function NameField({
       value={value}
       aria-label={label}
       onChange={(event) => onChange(event.target.value)}
-      // All of it chosen, to type over, with the caret after its last character and the end of the name in view.
+      // Select the whole name to type over, with the caret at the end and the end of the name in view.
       onFocus={(event) => {
         const field = event.currentTarget
         field.setSelectionRange(0, field.value.length, "forward")
@@ -37,8 +36,7 @@ export function NameField({
         if (event.key === "Enter") onSave()
         if (event.key === "Escape") onCancel()
       }}
-      // The page's selection color is a step off its background, as light as the field's own fill: here it is the accent
-      // laid over the field, which shows on any fill and theme.
+      // The page's selection color matches the field's fill; a translucent accent shows on any fill and theme.
       className={cn(
         "selection:bg-[color-mix(in_srgb,var(--theme-accent)_24%,transparent)]",
         className

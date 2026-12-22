@@ -38,7 +38,7 @@ import { useAttachments, useFileDrop } from "@/hooks/use-attachments"
 import { editDraft, setDraft, useDraft } from "@/hooks/use-drafts"
 import { NUDGE_MS } from "@/hooks/use-flash"
 import { type Approval, type Decision, type Pending } from "@/lib/api"
-import { type Attachment } from "@/lib/attachments"
+import { PASTE_AS_FILE, type Attachment } from "@/lib/attachments"
 import { useT } from "@/lib/i18n"
 import { isComposing, shortcutLabel } from "@/lib/keys"
 import {
@@ -58,32 +58,25 @@ import {
   useAnswerKeys,
 } from "@/components/composer/answers"
 
-/**
- * The agent asking the user to take the desktop over, and why: answered by taking it (which opens the desktop) or by
- * skipping it (which hands it straight back, for the agent to carry on without).
- */
+/** The agent's request for the user to take over the desktop. Skipping hands control straight back. */
 type Takeover = {
   text: string
   onTakeOver: () => void
   onSkip: () => void
 }
 
-// What comes into the composer's corner fades in, and what it takes the place of goes at once: the answers, as the
-// question's row opens, and the stop and send buttons, which also grow a little into place. Those two are 32px,
-// with 4px round them, so their middle stays where a 40px one's was, in line with the text and the corner. They are
-// filled with the theme's accent, the icon in the surface's color as on the default black.
+// What enters the composer's corner (answers, stop, send) fades in; what it replaces goes at once.
 const ANSWERS =
   "transition-opacity duration-300 ease-(--ease-drawer) motion-reduce:transition-none starting:opacity-0"
 
+// 32px with a 4px margin, so the center stays where a 40px button's was, in line with the text and the corner.
 const CORNER_BUTTON =
   "m-1 touch-target rounded-full bg-(--theme-accent) text-background duration-200 ease-(--ease-out) hover:bg-(--theme-accent)/80 motion-reduce:transition-none starting:scale-90 starting:opacity-0"
 
-// The text box's box and type: 24 a line, 8 above and below, and room for a scrollbar, which takes room on some systems.
 const TEXT =
   "block max-h-52 min-h-10 px-1 py-2 text-sm leading-6 whitespace-pre-wrap [scrollbar-gutter:stable]"
 
-/** The @ typed before the caret and what follows it up to the caret: where it starts and ends, and what was typed
- * after it. An @ inside a word, as in an email address, starts none. */
+/** The @ mention typed before the caret. An @ inside a word, as in an email address, doesn't count. */
 function typedAt(text: string, caret: number) {
   const found = /(?<![A-Za-z0-9_])@([^\s@]*)$/.exec(text.slice(0, caret))
   return found
@@ -91,8 +84,7 @@ function typedAt(text: string, caret: number) {
     : null
 }
 
-/** Whether a row's words could be what was typed after an @: a word of them starts with it, or holds it where words
- * have no spaces between them (Chinese). */
+/** A word must start with the query, or contain it in text without spaces between words (Chinese). */
 function fits(words: string, query: string) {
   return words
     .toLowerCase()
@@ -102,20 +94,17 @@ function fits(words: string, query: string) {
     )
 }
 
-// The list's row for adding files; a computer's row is keyed by its id.
+// The menu row key for adding files.
 const FILES = "files"
 
-// How long a message may be on its way before the send button turns: a wait shorter than this reads as instant.
+// In flight this long, the send button shows it is sending. Any sooner, it would flash on every send.
 const SLOW_SEND_MS = 150
 
-// The text box's height with one line in it, and with a second line begun.
 const ONE_LINE = 40
 const SECOND_LINE = ONE_LINE + 12
 
-/** Compose goals and steering messages, or answer approval and takeover requests.
- * Typed text during approval becomes the rejection reason. Takeover replaces the input.
- * While a run works, send nonempty text and stop when empty.
- * Questions provide their own decline or skip action. */
+/** Compose goals and steering messages, or answer approval and takeover requests. Typed text during approval becomes
+ * the rejection reason; takeover replaces the input. While a run works, empty text turns send into stop. */
 export function Composer({
   draftKey,
   onSubmit,
@@ -136,9 +125,9 @@ export function Composer({
   ref,
   className,
 }: {
-  draftKey: string // whose draft it shows (use-drafts)
-  // `clear` empties the draft, called once the message shows, so the two happen in one paint.
-  // `attachments` are what was uploaded with it.
+  draftKey: string // which draft it shows (use-drafts)
+  // `clear` empties the draft. It is called once the message appears, so both happen in one paint.
+  // `attachments` are the files uploaded with the message.
   onSubmit: (
     goal: string,
     queue: boolean,
@@ -147,34 +136,32 @@ export function Composer({
   ) => Promise<unknown>
   onStop?: () => void
   running: boolean
-  blocked: string | null // why a new task cannot start now, if it cannot
-  approval?: Approval | null // the step the open run waits for the user to approve
+  blocked: string | null // why a new task can't start now, if it can't
+  approval?: Approval | null // the step the open run is waiting for the user to approve
   onAnswer?: (decision: Decision, note: string) => Promise<boolean> // true once answered
   takeover?: Takeover | null
-  choice?: { accept: () => Promise<boolean>; browse: () => void } | null // the open question's options, with nothing written
+  // The open question's options, used when nothing is written.
+  choice?: { accept: () => Promise<boolean>; browse: () => void } | null
   queued?: Pending[] // sent to the run in progress, not read by its agents yet
   onWithdraw?: (message: Pending) => void
-  // The saved computers an @ names, as `@name` in the text; `off`, one that could not connect. `onComputers` loads
-  // them again as the list opens, so one saved since shows.
+  // The saved computers an @ can mention, as `@name` in the text. `off` marks one that couldn't connect. `onComputers`
+  // reloads them when the menu opens, so newly saved ones show.
   computers?: { id: string; name: string; off: boolean }[]
   onComputers?: () => void
   placeholder: string
-  suggestion?: string // the answer the open question expects typed, shown as the placeholder: Tab or → writes it in
+  suggestion?: string // the typed answer the open question expects, shown as the placeholder. Tab or → fills it in.
   autoFocus?: boolean
   ref?: Ref<HTMLTextAreaElement>
   className?: string
 }) {
   const t = useT()
   const goal = useDraft(draftKey)
-  // Bound to the conversation open as it renders, so a message that finishes sending after another one was opened
-  // clears its own conversation's draft. Something written loads what shows the reply meanwhile.
+  // Bound to the draft at render time, so a late send clears its own conversation's draft. Writing preloads markdown.
   const onGoalChange = (text: string) => {
     if (text.trim()) void preloadMarkdown()
     setDraft(draftKey, text)
   }
   const [sending, setSending] = useState(false)
-  // The send button turns once a message has been on its way a moment, as to a runtime on another machine; sooner, it
-  // would flash on every send.
   const [slow, setSlow] = useState(false)
   useEffect(() => {
     if (!sending) return
@@ -188,7 +175,7 @@ export function Composer({
   const canSend =
     goal.trim() !== "" && !blocked && !sending && attachments.ready
   const declining = approval !== null && goal.trim() !== ""
-  // A step is answered once: its buttons and keys rest until the run moves on.
+  // Answered once; its buttons and keys stay disabled until the run moves on.
   const [answered, setAnswered] = useState<string | null>(null)
   const waiting = approval !== null && answered !== approval.id
   async function answer(decision: Decision, note = "") {
@@ -199,14 +186,13 @@ export function Composer({
     return done
   }
   const textarea = useRef<HTMLTextAreaElement>(null)
-  // A step waits while the agent has the desktop and a takeover while the user has it, so the two never meet.
+  // A step waits while the agent has the desktop and a takeover while the user has it, so the two never overlap.
   const asking = !approval ? takeover : null
-  // What the composer asks, as one pair of answers that its buttons and its keys both give.
+  // One pair of answers, given by both the buttons and the keys.
   const ask: Ask | null = approval
     ? {
-        // Something written goes as the reason to decline the step, which the primary answer then sends, and Enter
-        // too, as it sends anything written; declining without it keeps it. One pair throughout, so writing changes
-        // only that answer's words.
+        // Written text turns the primary answer into declining with that reason (also on Enter). The decline button
+        // declines without the text and keeps it.
         key: "approval",
         decline: {
           label: t.composer.approval.decline,
@@ -256,21 +242,18 @@ export function Composer({
     },
     textarea
   )
-  // Files go with a message that starts a run, an answer to the main agent's question too (its turn has ended), not
-  // with one steering a run at work or answering a step or a takeover.
+  // Files go only with a message that starts a run, which includes an answer to the main agent's question.
   const attachable = !running && !approval && !asking
-  // The plus button's list, open until a row is picked, the text changes or loses the focus, Esc, or plus again; and
-  // while an @ is typed that could start a row's words ("@", "@檔", "@Lin"), until Esc closes it for that @: the
-  // computers it may name, a message to a run at work too, then adding files. With as many files as a message takes
-  // it opens all the same: picking more says so (use-attachments).
+  // The menu opens from plus, or while a typed @ could match a row until Esc closes it for that @. It opens even at
+  // the file limit; picking more then says so (use-attachments).
   const menuId = useId()
   const [menu, setMenu] = useState(false)
-  const [caret, setCaret] = useState<number | null>(null) // while the text has the focus and nothing is selected
+  const [caret, setCaret] = useState<number | null>(null) // null unless focused with nothing selected
   const [dismissed, setDismissed] = useState<number | null>(null)
   const typed =
     caret !== null && !approval && !asking ? typedAt(goal, caret) : null
   if (dismissed !== null && dismissed !== typed?.start) setDismissed(null)
-  // What was typed for it goes first, an edit of the text box's own that undo brings back.
+  // Deleted as the text box's own edit, so undo brings the typed @ back.
   function pickFiles() {
     const text = textarea.current
     if (!menu && typed && text) {
@@ -280,14 +263,12 @@ export function Composer({
     setMenu(false)
     picker.current?.click()
   }
-  // The computer's name takes the place of what was typed after the @, as typing it would.
   function mention(name: string) {
     const text = textarea.current
     if (!typed || !text) return
     text.setSelectionRange(typed.start, typed.end)
     document.execCommand("insertText", false, `${PICKED}${name}${PICKED_END}`)
   }
-  // A row picked: its computer named in the text, or files to add.
   function choose(row: MenuRow) {
     if (row.key === FILES) pickFiles()
     else mention(row.label)
@@ -321,8 +302,7 @@ export function Composer({
   ]
   const listed =
     rows.length > 0 && (menu || (typed !== null && dismissed !== typed.start))
-  // The row Enter picks: the one the arrows or the pointer last chose for this @ (or the plus button's list), else
-  // the first that can be.
+  // The row Enter picks: the last chosen for this @ (or plus menu), else the first selectable.
   const listFor = menu ? -1 : (typed?.start ?? null)
   const [chosen, setChosen] = useState<{ at: number | null; key: string }>()
   const picks = rows.filter((row) => !row.off)
@@ -335,8 +315,7 @@ export function Composer({
     const at = active ? picks.indexOf(active) : -1
     pointAt(picks[(at + by + picks.length) % picks.length].key)
   }
-  // The computers picked into the text, each one piece: shown with its icon (the text box's copy, below), deleted
-  // whole, stepped over by the arrows and never split by a click.
+  // Picked computers act as one piece: shown as an icon, deleted whole, skipped by arrows, never split by a click.
   const spans = findNames(
     goal,
     computers.map((each) => each.name),
@@ -345,7 +324,7 @@ export function Composer({
   )
   const marking = spans.length > 0
   const mirror = useRef<HTMLDivElement>(null)
-  // The copy scrolls with the text box, from the moment it shows: a text past the box's height is scrolled already.
+  // The mirror scrolls with the text box from the moment it appears, since text taller than the box may be scrolled.
   useLayoutEffect(() => {
     if (mirror.current && textarea.current)
       mirror.current.scrollTop = textarea.current.scrollTop
@@ -360,12 +339,11 @@ export function Composer({
       text.setSelectionRange(nearer, nearer)
     }
   }
-  // The computers are loaded again as an @ opens the list, so one saved meanwhile shows.
   const opening = typed?.start ?? null
   useEffect(() => {
     if (opening !== null) onComputers?.()
   }, [opening, onComputers])
-  // Files dropped, picked or pasted: whatever fails before they upload is said in a notice, as a failed upload is.
+  // Adds dropped, picked or pasted files. A failure before upload shows a notice, as a failed upload does.
   function attach(files: File[]) {
     try {
       attachments.add(files)
@@ -378,32 +356,28 @@ export function Composer({
   }
   const dragging = useFileDrop(attachable, attach)
   const picker = useRef<HTMLInputElement>(null)
-  // What the composer asks, in the row over its text: a step to approve, or the takeover the agent asks.
   const question = approval
     ? t.composer.approval.ask(approval.consequence, approval.on)
     : asking
       ? asking.text
       : null
-  // The screen the step was decided from, its target marked (middleware/approvals.py), to see what it will act on.
+  // The step's screen with its target marked (middleware/approvals.py).
   const shot = approval?.screenshot
     ? { run: approval.run, name: approval.screenshot }
     : null
-  // Kept while its row folds away, so it does not go blank as it closes.
   const [asked, setAsked] = useState({ question, shot })
   if (question !== null && question !== asked.question)
     setAsked({ question, shot })
   const [viewing, setViewing] = useState(false)
-  // The row is opening or closing, which the conversation follows a frame at a time (index.css).
+  // The conversation follows the row's opening frame by frame (index.css).
   const [opened, setOpened] = useState(question !== null)
   const [moving, setMoving] = useState(false)
   if (opened !== (question !== null)) {
     setOpened(question !== null)
     setMoving(true)
   }
-  // Past one line, or under a question, the text takes the composer's width and its buttons a row of their own below
-  // it; one line on its own sits between them. Files leave it as it is: their row opens and closes over it, so adding
-  // or taking off the last one moves nothing else. Once past a line it stays so until emptied, so it does not flip back
-  // as the wider text box fits that line again.
+  // Past one line, or under a question, the buttons move to their own row. It stays stacked until the text is
+  // emptied, so it doesn't flip back when the wider text box fits the line again.
   const [grown, setGrown] = useState(false)
   if (grown && !goal) setGrown(false)
   useLayoutEffect(() => {
@@ -411,10 +385,8 @@ export function Composer({
       setGrown(true)
   }, [goal, grown])
   const stacked = grown || question !== null
-  // As the text, plus and send switch between one row and two, they move from where they were rather than jump, and
-  // the grid's height eases along: each part slides from its old place in the grid to its new one while the grid grows
-  // or shrinks, cut to that height (FLIP). Places are taken from the grid's top, which the height moves with. With
-  // motion reduced it switches at once.
+  // Switching between one row and two, each part slides to its new place while the grid's height eases (FLIP).
+  // Positions are measured from the grid's top, which moves with the height.
   const grid = useRef<HTMLDivElement>(null)
   const placed = useRef<{
     stacked: boolean
@@ -424,9 +396,7 @@ export function Composer({
   useLayoutEffect(() => {
     const box = grid.current
     if (!box) return
-    // Where everything ends up, taken before anything moves, by offsets, which a part's slide and the grid's eased
-    // height leave out: a switch in the middle of another starts from these. The grid is as tall as its lowest part
-    // and its padding.
+    // Offsets ignore a part's slide and the eased height, so a switch mid-switch starts from the right place.
     const parts = [...box.children].filter(
       (each): each is HTMLElement =>
         each instanceof HTMLElement && each.getClientRects().length > 0
@@ -488,14 +458,13 @@ export function Composer({
     hintTimer.current = window.setTimeout(() => setHint(false), NUDGE_MS)
   }
 
-  // `queue`: while the run works, the message waits for it to end rather than steering it.
+  // With `queue`, the message waits for the working run to end instead of steering it.
   async function submit(event?: FormEvent, queue = false) {
     event?.preventDefault()
     if (!canSend) return
     setSending(true)
     const sent = attachments.list
-    // What was sent leaves the draft; what was written after it while it went stays. A draft changed before that point
-    // is left as it is.
+    // Removes the sent text but keeps anything written after it. A draft edited before that is left alone.
     const clear = () => {
       editDraft(draftKey, (now) =>
         now.startsWith(goal) ? now.slice(goal.length).trimStart() : now
@@ -503,7 +472,7 @@ export function Composer({
       attachments.clear(sent)
     }
     if (approval && onAnswer) {
-      // A note goes as the user sees it: a picked computer's marker is the composer's own.
+      // Send the note as the user sees it, without the picked-computer markers.
       if (await answer("reject", plainMentions(goal).trim())) clear()
     } else {
       await onSubmit(goal.trim(), queue, clear, sent)
@@ -519,7 +488,7 @@ export function Composer({
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (isComposing(event.nativeEvent)) return
-    // A picked computer goes whole on Backspace or Delete, and the arrows step over it.
+    // Backspace or Delete removes a picked computer whole, and the arrows step over it.
     const text = event.currentTarget
     const at = text.selectionStart
     if (
@@ -552,8 +521,7 @@ export function Composer({
         return
       }
     }
-    // While the list is open, the arrows move between its rows, Enter or Tab picks the active one and Esc closes it.
-    // With no row it can pick (every computer greyed), Enter and Tab do as they would without it.
+    // With no selectable row (every computer greyed out), Enter and Tab act as usual.
     if (listed && !event.shiftKey) {
       const picking = active && (event.key === "Enter" || event.key === "Tab")
       if (picking || ["Escape", "ArrowUp", "ArrowDown"].includes(event.key))
@@ -564,8 +532,8 @@ export function Composer({
       if (event.key === "ArrowUp") return step(-1)
       if (event.key === "ArrowDown") return step(1)
     }
-    // Enter sends, Shift+Enter adds a line, ⌘/Ctrl+Enter queues the message for when the run in progress ends. With
-    // nothing written, a step waiting for approval takes it, to approve.
+    // ⌘/Ctrl+Enter queues the message until the run ends. With nothing written and a step waiting, Enter is left to
+    // approve the step (useAnswerKeys).
     const key = event.shiftKey ? "" : event.key
     if (
       suggestion &&
@@ -586,9 +554,9 @@ export function Composer({
     }
     if (key !== "Enter" || (approval && !declining)) return
     event.preventDefault()
-    // A held Enter sends nothing: its repeats may come from a press meant for something else, as a picture's markup.
+    // A held Enter's repeats may come from a press meant for something else, like image markup.
     if (event.repeat) return
-    // With nothing written, Enter takes the recommended answer, unless files wait to go with an answer of one's own.
+    // With nothing written, Enter takes the recommended answer, unless files wait to go with the user's own answer.
     if (choice && !goal.trim() && attachments.list.length === 0) {
       if (blocked) showHint()
       else if (!sending) void takeRecommended()
@@ -640,7 +608,7 @@ export function Composer({
         hidden={question !== null || !!asking}
         onWithdraw={onWithdraw}
       />
-      {/* Opaque, in dark mode too: the muted tint is mixed in, not see-through. */}
+      {/* Opaque in dark mode too: the muted tint is mixed in, not translucent. */}
       <form
         onSubmit={submit}
         className="relative rounded-4xl border bg-composer shadow-[0_2px_8px_rgb(0_0_0/0.04)]"
@@ -652,7 +620,7 @@ export function Composer({
           onMoved={() => setMoving(false)}
           onView={() => setViewing(true)}
         />
-        {/* The focus stays put, so a screen reader hears the question as it appears. */}
+        {/* Focus stays put, so this live region lets a screen reader announce the question as it appears. */}
         <span className="sr-only" aria-live="polite">
           {question ?? ""}
         </span>
@@ -677,8 +645,8 @@ export function Composer({
           onRemove={attachments.remove}
           onRetry={attachments.retry}
         />
-        {/* One grid, so the text box stays the same element (and keeps the focus) as the buttons move under it. Its
-          rows keep to their content while its height eases past it, rather than stretching to fill it. */}
+        {/* One grid, so the text box keeps its element and focus as the buttons move. Rows keep their content height
+          while the grid's height eases. */}
         <div
           ref={grid}
           className="grid grid-cols-[auto_minmax(0,1fr)_auto] content-start items-end gap-x-2 p-2"
@@ -688,9 +656,7 @@ export function Composer({
               : '"plus text corner"',
           }}
         >
-          {/* In the corner opposite send, the same size and as far from the edges: it opens its list, as a typed @ does,
-            and turns to a cross while it is open, keeping the focus in the text, where the list's keys work. There only
-            while files can go. */}
+          {/* Opposite send, with the same size and inset. Focus stays in the text, where the menu's keys work. */}
           {attachable && (
             <Tooltip>
               <TooltipTrigger
@@ -736,8 +702,7 @@ export function Composer({
               event.target.value = ""
             }}
           />
-          {/* Hidden rather than gone while the takeover is asked, so what was written stays. On a row of its own, its
-            words start where the icons under and over it do. */}
+          {/* Hidden, not removed, during a takeover request, so the written text survives. */}
           <div
             className={cn(
               "relative min-w-0 [grid-area:text]",
@@ -746,9 +711,8 @@ export function Composer({
             )}
           >
             <div className="relative">
-              {/* A computer picked into the text shows its icon in place of the @ and the room after it (as a sent
-                  message does), on a copy of the text laid out as the text box lays it out: the text box's own words go
-                  clear over it, its caret and selection stay. The icon takes only that room, so the two never part. */}
+              {/* A picked computer's icon replaces its @ and the space after it. It is drawn on a mirror laid out
+                  exactly like the text box, whose own text turns transparent there while its caret stays. */}
               {marking && (
                 <div
                   ref={mirror}
@@ -771,8 +735,7 @@ export function Composer({
                             className="absolute top-1/2 left-0 -translate-y-1/2"
                           />
                         </span>
-                        {/* Heavier by a hairline round each letter, not a bolder face, whose letters would be wider than
-                            the text box's. */}
+                        {/* A hairline stroke, not a bolder font, whose wider letters would drift from the text box. */}
                         <span className="[-webkit-text-stroke:0.4px_currentColor]">
                           {piece.text.slice(PICKED.length)}
                         </span>
@@ -809,10 +772,16 @@ export function Composer({
                   listed && active ? menuRowId(menuId, active.key) : undefined
                 }
                 onKeyDown={onKeyDown}
-                // A pasted screenshot or file is attached; pasted text goes in as text.
+                // Pasted files are attached; pasted text goes in as text, or as a file when it is too long to
+                // show in full.
                 onPaste={(event) => {
-                  const pasted = [...event.clipboardData.files]
-                  if (!attachable || pasted.length === 0) return
+                  if (!attachable) return
+                  let pasted = [...event.clipboardData.files]
+                  const text = event.clipboardData.getData("text/plain")
+                  if (!pasted.length && new Blob([text]).size > PASTE_AS_FILE) {
+                    pasted = [new File([text], t.composer.attachments.pasted, { type: "text/plain" })]
+                  }
+                  if (pasted.length === 0) return
                   event.preventDefault()
                   attach(pasted)
                 }}
@@ -829,8 +798,7 @@ export function Composer({
             </div>
           </div>
           <div className="flex shrink-0 [grid-area:corner]">
-            {/* Keyed apart: the stop and send buttons each have their own tooltip, held open by the hint in turn, which
-            one passed from either to the other would confuse. */}
+            {/* Keyed apart: one tooltip passed between the stop and send buttons would get confused. */}
             {ask ? (
               <AnswerPair
                 key={ask.key}
@@ -841,9 +809,7 @@ export function Composer({
             ) : running && !goal.trim() ? (
               stop
             ) : (
-              // A disabled button gets no pointer events, so the tooltip hangs on a wrapper around it.
-              // It says it sends; while the run works, what Enter and ⌘/Ctrl+Enter do; when the message cannot go, why
-              // not.
+              // A disabled button gets no pointer events, so the tooltip sits on a wrapper.
               <Tooltip
                 key="send"
                 {...(blocked && { open: hint, onOpenChange: setHint })}

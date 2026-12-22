@@ -11,7 +11,7 @@ from langchain_core.messages import HumanMessage
 
 from computer_use.agent.models import AgentChatAnthropic, FullResolutionChatOpenAI
 from computer_use.attachments import (
-    KEPT_DAYS, MAX_FILES, MAX_KEPT, MAX_NAME, MAX_PAGES, MAX_SHOWN, STALE_DAYS, Uploads, checked,
+    KEPT_DAYS, MAX_FILES, MAX_KEPT, MAX_NAME, MAX_SHOWN, STALE_DAYS, Uploads, checked,
 )
 from computer_use.files import upload_key
 from computer_use.files.media import MAX_IMAGE_SIDE, MAX_MEDIA_BYTES
@@ -29,6 +29,7 @@ def test_client_preflight_limits_match_the_runtime():
     assert limits["fileMiB"] * 2**20 == cli.MAX_KEPT == MAX_KEPT
     assert limits["imageMiB"] * 2**20 == MAX_MEDIA_BYTES
     assert limits["imageSidePixels"] == MAX_IMAGE_SIDE
+    assert limits["shownTextKiB"] * 1024 == MAX_SHOWN  # longer pasted text goes as a file
 
 
 def pdf(pages: int) -> bytes:
@@ -73,19 +74,29 @@ async def test_an_upload_waits_until_a_message_takes_it_as_a_block_named_by_its_
 
     ids = [await uploads.put("me", "收據.jpg", "image/jpeg", photo, TODAY),
            await uploads.put("me", "報價單.pdf", "application/pdf", PDF, TODAY)]
-    blocks = await uploads.blocks("me", ids, coding=False)
+    blocks = await uploads.blocks("me", ids, opener=False)
 
     assert blocks == [
         {"type": "text", "text": "收據.jpg:"},
         {"type": "image", "base64": base64.b64encode(photo).decode(), "mime_type": "image/jpeg", "filename": "收據.jpg"},
         {"type": "text", "text": "報價單.pdf:"},
-        {"type": "file", "base64": base64.b64encode(PDF).decode(), "mime_type": "application/pdf", "filename": "報價單.pdf"},
+        {"type": "file", "base64": base64.b64encode(PDF).decode(), "mime_type": "application/pdf", "filename": "報價單.pdf",
+         "pages": 1},
     ]
     with pytest.raises(ValueError, match="no such upload"):  # one user's upload is not another's
-        await uploads.blocks("you", ids[:1], coding=False)
+        await uploads.blocks("you", ids[:1], opener=False)
     await uploads.delete("me", ids)
     with pytest.raises(ValueError, match="no such upload"):
-        await uploads.blocks("me", ids[:1], coding=False)
+        await uploads.blocks("me", ids[:1], opener=False)
+
+
+async def test_a_pdf_without_page_metadata_needs_a_new_upload(tmp_path):
+    files = LocalFileStore(tmp_path)
+    uploads = Uploads(files)
+    id = await uploads.put("me", "a.pdf", "application/pdf", PDF, TODAY)
+    await files.put(upload_key("me", *id.split("-"), "meta.json"), b'{"name":"a.pdf","mime_type":"application/pdf"}')
+    with pytest.raises(ValueError, match="Upload it again"):
+        await uploads.blocks("me", [id], opener=False)
 
 
 @pytest.mark.parametrize("ids, why", [
@@ -96,7 +107,7 @@ async def test_an_upload_waits_until_a_message_takes_it_as_a_block_named_by_its_
 ])
 async def test_a_message_names_only_uploads_that_are_there(tmp_path, ids, why):
     with pytest.raises(ValueError, match=why):
-        await Uploads(LocalFileStore(tmp_path)).blocks("me", ids, coding=False)
+        await Uploads(LocalFileStore(tmp_path)).blocks("me", ids, opener=False)
 
 
 async def test_the_days_first_upload_erases_those_no_message_took(tmp_path):
@@ -107,14 +118,14 @@ async def test_the_days_first_upload_erases_those_no_message_took(tmp_path):
 
     await uploads.put("me", "b.pdf", "application/pdf", PDF, TODAY)
 
-    assert await uploads.blocks("me", [days[STALE_DAYS - 1]], coding=False)  # yesterday's may still be sent
+    assert await uploads.blocks("me", [days[STALE_DAYS - 1]], opener=False)  # yesterday's may still be sent
     for age in (STALE_DAYS, KEPT_DAYS):
         with pytest.raises(ValueError, match="no such upload"):
-            await uploads.blocks("me", [days[age]], coding=False)
+            await uploads.blocks("me", [days[age]], opener=False)
     assert not (tmp_path / upload_key("me", (TODAY - timedelta(days=STALE_DAYS)).strftime("%Y%m%d"))).exists()
 
 
-async def test_any_file_goes_with_a_coding_agent_and_the_model_is_told_where_it_is(tmp_path):
+async def test_any_file_goes_with_an_agent_that_opens_it_and_the_model_is_told_a_task_can(tmp_path):
     uploads = Uploads(LocalFileStore(tmp_path))
     table, sheet = "a,b\n1,2\n".encode(), b"PK\x03\x04" + bytes(range(256))
     ids = [await uploads.put("me", "data.csv", "text/csv", table, TODAY),
@@ -122,19 +133,18 @@ async def test_any_file_goes_with_a_coding_agent_and_the_model_is_told_where_it_
            await uploads.put("me", "報表.xlsx", "", sheet, TODAY),
            await uploads.put("me", "a.pdf", "application/pdf", PDF, TODAY)]
 
-    blocks = await uploads.blocks("me", ids, coding=True)
+    blocks = await uploads.blocks("me", ids, opener=True)
 
     kinds = [(block["type"], block.get("filename")) for block in blocks]
     assert kinds == [
         ("text", None), ("file", "data.csv"), ("text", None), ("file", "報表.xlsx"), ("text", None),
-        ("file", "報表 (2).xlsx"), ("text", None), ("file", "a.pdf"), ("text", None),
+        ("file", "報表 (2).xlsx"), ("text", None), ("file", "a.pdf"),
     ]
     assert blocks[3]["mime_type"] == "application/octet-stream"
     # A short text file is shown whole; one that is not text is only said to be there.
-    assert "attachments/data.csv" in blocks[0]["text"] and "a,b\n1,2" in blocks[0]["text"]
-    assert "attachments/報表.xlsx" in blocks[2]["text"] and "PK" not in blocks[2]["text"]
+    assert "a task can" in blocks[0]["text"] and "a,b\n1,2" in blocks[0]["text"]
+    assert "報表.xlsx" in blocks[2]["text"] and "PK" not in blocks[2]["text"]
     assert blocks[6]["text"] == "a.pdf:"
-    assert blocks[8]["text"] == "The attached files are also in the coding agent's working folder, under attachments/."
     # The model gets the text, the PDF and the note of each file, never a file only code opens.
     model = for_model(HumanMessage(content=blocks)).content
     assert [block.get("filename") for block in model if block["type"] == "file"] == ["a.pdf"]
@@ -145,45 +155,45 @@ async def test_a_pdf_too_large_for_the_model_goes_to_the_coding_agent_only(tmp_p
     uploads = Uploads(LocalFileStore(tmp_path))
     long = await uploads.put("me", "年報.pdf", "application/pdf", PDF + b"0" * MAX_MEDIA_BYTES, TODAY)
 
-    blocks = await uploads.blocks("me", [long], coding=True)
+    blocks = await uploads.blocks("me", [long], opener=True)
 
-    assert "attachments/年報.pdf" in blocks[0]["text"]
+    assert "年報.pdf" in blocks[0]["text"] and "a task can" in blocks[0]["text"]
     assert blocks[1]["mime_type"] == "application/octet-stream" and extension_of(blocks[1]) == "pdf"
-    assert [block["type"] for block in for_model(HumanMessage(content=blocks)).content] == ["text", "text"]
-    with pytest.raises(ValueError, match="only by the coding agent"):
-        await uploads.blocks("me", [long], coding=False)
+    assert [block["type"] for block in for_model(HumanMessage(content=blocks)).content] == ["text"]
+    with pytest.raises(ValueError, match="only by a coding task or on a computer"):
+        await uploads.blocks("me", [long], opener=False)
 
 
-@pytest.mark.parametrize("pages, kept", [(1, False), (MAX_PAGES, False), (MAX_PAGES + 1, True)])
-async def test_a_pdf_of_more_pages_than_a_model_takes_goes_to_the_coding_agent_only(tmp_path, pages, kept):
+async def test_a_long_pdf_stays_one_the_model_reads_and_says_how_many_pages_it_has(tmp_path):
+    # The main agent reads a long one a range of pages at a time (tools.attachments).
     uploads = Uploads(LocalFileStore(tmp_path))
-    upload = await uploads.put("me", "手冊.pdf", "application/pdf", pdf(pages), TODAY)
-    block = (await uploads.blocks("me", [upload], coding=True))[1]
-    assert (block["mime_type"] == "application/octet-stream") is kept and extension_of(block) == "pdf"
+    upload = await uploads.put("me", "手冊.pdf", "application/pdf", pdf(150), TODAY)
+    block = (await uploads.blocks("me", [upload], opener=True))[1]
+    assert block["mime_type"] == "application/pdf" and block["pages"] == 150
 
 
 async def test_a_pdf_that_does_not_open_goes_to_the_coding_agent_only(tmp_path):
     uploads = Uploads(LocalFileStore(tmp_path))
     upload = await uploads.put("me", "壞掉.pdf", "application/pdf", b"%PDF-1.7\nno pages, no trailer", TODAY)
-    assert (await uploads.blocks("me", [upload], coding=True))[1]["mime_type"] == "application/octet-stream"
+    assert (await uploads.blocks("me", [upload], opener=True))[1]["mime_type"] == "application/octet-stream"
 
 
 async def test_a_long_text_file_is_only_said_to_be_there_and_without_a_coding_agent_it_cannot_go(tmp_path):
     uploads = Uploads(LocalFileStore(tmp_path))
     long = await uploads.put("me", "app.log", "text/plain", b"x" * (MAX_SHOWN + 1), TODAY)
-    told = (await uploads.blocks("me", [long], coding=True))[0]["text"]
-    assert "attachments/app.log" in told and "xxx" not in told
-    with pytest.raises(ValueError, match="only by the coding agent"):
-        await uploads.blocks("me", [long], coding=False)
+    told = (await uploads.blocks("me", [long], opener=True))[0]["text"]
+    assert "app.log" in told and "a task can" in told and "xxx" not in told
+    with pytest.raises(ValueError, match="only by a coding task or on a computer"):
+        await uploads.blocks("me", [long], opener=False)
 
 
-@pytest.mark.parametrize("coding", [True, False])
-async def test_each_picture_reaches_either_model_named_just_ahead_of_it(tmp_path, coding):
+@pytest.mark.parametrize("opener", [True, False])
+async def test_each_picture_reaches_either_model_named_just_ahead_of_it(tmp_path, opener):
     # No provider takes a file name in an image block: the model goes by the text before each picture.
     uploads = Uploads(LocalFileStore(tmp_path))
     ids = [await uploads.put("me", name, "image/png", image("PNG"), TODAY) for name in ("a.png", "b.png", "c.png")]
     message = HumanMessage(content=[
-        {"type": "text", "text": "b.png: what is this?"}, *await uploads.blocks("me", ids, coding=coding),
+        {"type": "text", "text": "b.png: what is this?"}, *await uploads.blocks("me", ids, opener=opener),
     ])
     openai = FullResolutionChatOpenAI(model="gpt-6-luna", use_responses_api=True, api_key="x")
     anthropic = AgentChatAnthropic(model="claude-sonnet-5-5", api_key="x", max_tokens=100)

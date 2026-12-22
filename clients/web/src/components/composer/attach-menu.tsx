@@ -3,19 +3,18 @@ import { cn } from "cn"
 
 import { ComputerIcon } from "@/components/computer-icon"
 
-/** A row of the list over the composer: a computer to name, or adding files. */
+/** A row in the menu above the composer: a computer to mention, or adding files. */
 export type MenuRow = {
   key: string
   label: string
-  icon?: ComponentType<SVGProps<SVGSVGElement>> // a row's that is not a computer
-  computer?: string // a computer's id, for its own icon
-  off?: boolean // a computer that could not connect: greyed, and not picked
-  apart?: boolean // a line sets it apart from the rows before it
+  icon?: ComponentType<SVGProps<SVGSVGElement>> // for rows that aren't computers
+  computer?: string // a computer's id, which picks its icon
+  off?: boolean // couldn't connect: greyed out, not selectable
+  apart?: boolean // a divider above it
 }
 
-/** The list the plus button or a typed @ opens over the composer. Its keys are handled in the text (composer.tsx),
- * which names the `active` row, the one Enter picks, as its active descendant; the pointer makes the row it is on
- * active. */
+/** Opened by plus or a typed @. The textarea handles its keys (composer.tsx) and marks the `active` row as its active
+ * descendant. */
 export function AttachMenu({
   id,
   label,
@@ -36,7 +35,7 @@ export function AttachMenu({
       id={id}
       role="listbox"
       aria-label={label}
-      // Picking with the pointer leaves the focus in the text, where the list's keys work.
+      // Clicking keeps focus in the textarea, where the menu's keys work.
       onMouseDown={(event) => event.preventDefault()}
       className="absolute bottom-full -left-px mb-2 w-max max-w-80 min-w-36 rounded-popup bg-popover p-popup text-sm text-popover-foreground shadow-md ring-1 ring-foreground/10 transition-[opacity,translate] duration-150 ease-(--ease-out) motion-reduce:transition-none starting:translate-y-1 starting:opacity-0"
     >
@@ -74,5 +73,5 @@ export function AttachMenu({
   )
 }
 
-/** A row's element id, which the text names as its active descendant. */
+/** Used as the textarea's aria-activedescendant. */
 export const menuRowId = (list: string, key: string) => `${list}-${key}`

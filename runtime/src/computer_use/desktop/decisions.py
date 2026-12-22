@@ -6,11 +6,11 @@ import httpx
 
 DECISIONS_URL = "https://api.openai.com/v1/decisions"
 MODEL = "gpt-6-luna"
-# Measured 2026-11-07 on 80 logged game screens: a pure dialogue box scored 0.87-0.99, menus and maps 0.0-0.03.
+# On 80 logged game screens (2026-11-07), a pure dialogue box scored 0.87-0.99, menus and maps 0.0-0.03.
 HOLDS = 0.5
 TIMEOUT_SECONDS = 10
-# Measured 2026-11-08 on 39 labelled key refusals: all 25 animations and walkers scored 0.81 or more, all 14 new screens
-# 0.25 or less.
+# On 39 labelled key refusals (2026-11-08), all 25 animations and walkers scored 0.81 or more, all 14 new screens 0.25
+# or less.
 SAME_SCREEN = (
     "The second screenshot shows the same screen as the first, differing only by animation or decoration, such as a "
     "different picture cycling on a title screen, more text printed into the same text box, a tooltip, or a character "
@@ -33,7 +33,7 @@ class DecisionsJudge:
         return (await self._ask(text, [before, after], {"same": SAME_SCREEN})).get("same", False)
 
     async def _ask(self, text: str, pngs: list[bytes], questions: dict[str, str]) -> dict[str, bool]:
-        """Each question's answer by name; none on a failed request."""
+        """Answers by question name; empty if the request fails."""
         images = [
             {"type": "input_image", "image_url": "data:image/png;base64," + base64.b64encode(png).decode(),
              "detail": "original"}

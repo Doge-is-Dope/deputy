@@ -1,4 +1,4 @@
-"""The coding agent's instructions, and what the main agent is told of it."""
+"""The coding agent's instructions, and the main agent's description of it."""
 
 from computer_use.prompts import notes
 
@@ -40,12 +40,12 @@ def working_folder(path: str) -> str:
 
 
 def stopped(reason: str, max_steps: int) -> str:
-    """Why the runtime stopped one of its tasks, for the main agent: its own way, or those of every agent's task."""
+    """Why the runtime stopped a task: this agent's own reason, then the shared ones."""
     if reason == "error":
         return "the runtime stopped it: the code runner could not be used (the reason is below)"
     return notes.stopped(reason, max_steps)
 
 
 def runner_unusable(error: Exception) -> str:
-    """What its result adds when the code runner could not be used."""
+    """Added to the task's result when the code runner couldn't be used."""
     return f"The code runner could not be used: {error}"

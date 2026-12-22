@@ -18,7 +18,10 @@ import computer_use.agent.computer_agent as computer_agent
 import computer_use.middleware.chat as chat
 import computer_use.middleware.common as common
 import computer_use.tools.conversations as conversations
+from computer_use.agent.history import take_up
+from computer_use.budget import COMPACT_AT
 from computer_use.middleware.common import raise_if_stopped
+from computer_use.middleware.context import shaped
 from computer_use.prompts import notes
 from computer_use.prompts.computer import computers_named, listed_computers
 from computer_use.agent.background import from_user
@@ -33,8 +36,8 @@ from computer_use.tools.tasks import START_TASK
 from conftest import TEST_DESKTOP
 from conftest import control_file, run_lock
 from conftest import BIG, OTHER, SMALL
-from conftest import desktops_of, run_turn, runs_dir
-from conftest import events_of, first_run, read_events, run_file, task_folder, task_states
+from conftest import desktops_of, file_runs, run_turn, runs_dir
+from conftest import events_of, first_run, read_events, media_file, task_folder, task_states
 from conftest import (
     ScriptedModel,
     StreamingModel,
@@ -47,6 +50,8 @@ from conftest import (
     tool_call,
     use_script,
 )
+from computer_use.agent.models import chosen, web_search
+from computer_use.config import Choice
 
 pytestmark = pytest.mark.usefixtures("the_log_is_the_whole_record")
 
@@ -80,7 +85,7 @@ async def test_a_computer_saved_while_the_session_works_can_be_named_in_its_next
     press = AIMessage(content="", tool_calls=[tool_call("c1", "key", text="win")])
     _, main_model = use_script(monkeypatch, [press, AIMessage("Did it.")])
     desktops = desktops_of(computer, settings)
-    lab = DesktopSpec("lab", "Lab", "x11", ":2")
+    lab = DesktopSpec("lab", "Lab", "rdp", "lab.example.test")
     pressed = computer.press
 
     async def saved_meanwhile(combos):  # the user saves a second computer while the first task works
@@ -100,7 +105,7 @@ async def test_a_computer_saved_while_the_session_works_can_be_named_in_its_next
 
     # One computer: nothing to name. Two, in the turn the task's end wakes: the list, and the argument that names one.
     assert not names_a_computer(main_model.bindings[0]) and names_a_computer(main_model.bindings[-1])
-    listed = listed_computers([("Test", TEST_DESKTOP, "windows"), ("Lab", "lab", "linux")])
+    listed = listed_computers([("Test", TEST_DESKTOP, "windows"), ("Lab", "lab", "windows")])
     assert any(listed in message.text for message in main_model.received[-1])
 
 
@@ -133,13 +138,11 @@ async def test_each_agent_gets_its_own_model_and_effort(settings, computer, monk
 
     await run_turn(settings, "open notepad", max_steps=10, computer=computer)
 
-    assert built == [("openai:gpt-6.1-sol", "medium"), ("openai:gpt-6-luna", "high")]
+    # The main agent's, its summary model (the same model at low effort), then the task's.
+    assert built == [("openai:gpt-6.1-sol", "medium"), ("openai:gpt-6.1-sol", "low"), ("openai:gpt-6-luna", "high")]
 
 
 def test_a_choice_follows_the_main_agent_unless_changed_and_its_effort_is_one_the_model_takes(settings):
-    from computer_use.agent.models import chosen
-    from computer_use.config import Choice
-
     settings.openai_api_key = "sk-offline"  # none for Anthropic
     assert chosen(settings, "coding") == Choice(settings.main_model, settings.main_effort)  # never chosen
     choices = {
@@ -175,7 +178,7 @@ async def test_the_main_agent_gets_how_the_task_ended_and_a_screenshot_taken_aft
     assert "Its final message (a claim, not evidence): Nothing needed doing." in handback["result"]
     assert "Its actions (0):\n(none)" in handback["result"]
     assert taken == [1, 2]  # the task's first screen, then one more after it stopped
-    assert run_file(settings, result.run, handback["screenshot"]).read_bytes() == fixture_png("2")
+    assert media_file(settings, result.run, handback["screenshot"]).read_bytes() == fixture_png("2")
 
 
 async def test_the_computer_use_agent_gets_the_task_and_the_users_words(settings, computer, monkeypatch):
@@ -520,7 +523,7 @@ async def test_a_reply_its_model_marks_as_final_reaches_viewers_as_final_from_it
     # Each call's draft starts whole; only the one its model marked final says so, before any of its words.
     wholes = [data for kind, data in published if kind == "draft"]
     assert [data["final"] for data in wholes] == [False, True] and wholes[1]["text"] == ""
-    final = published.index(("draft", {"text": "", "final": True}))
+    final = published.index(("draft", {"text": "", "final": True, "searching": False, "searches": [], "sources": []}))
     assert "".join(data["text"] for _, data in published[final + 1:]) == "Notepad is open."
     assert draft.final is False
 
@@ -1065,3 +1068,147 @@ async def test_a_message_logs_when_it_was_sent(settings, computer, monkeypatch):
     assert events[0]["sent"] == 12.5
     (message,) = [event for event in events if event["type"] == "message"]
     assert message["sent"] == before
+
+
+async def test_history_reads_the_current_thread_from_unmodified_state(settings, computer, monkeypatch):
+    use_script(monkeypatch, [], main=[AIMessage("Saved.")])
+    await run_turn(settings, "save the original receipt", max_steps=10, computer=computer)
+    reading = AIMessage(content="", tool_calls=[tool_call("h", "read_history", query="ORIGINAL")])
+    _, model = use_script(monkeypatch, [], main=[reading, AIMessage("Receipt.")])
+    await run_turn(settings, "what was saved?", max_steps=10, computer=computer, thread=first_run(settings))
+    assert "[1 user] save the original receipt" in model.received[-1][-1].content
+    assert "what was saved?" not in model.received[-1][-1].content
+
+
+async def test_a_long_conversation_is_summarized_once_its_input_passes_the_limit_and_the_summary_is_logged(
+    settings, computer, monkeypatch
+):
+    def measured(text: str, read: int) -> AIMessage:
+        return AIMessage(text, usage_metadata={"input_tokens": read, "output_tokens": 20, "total_tokens": read + 20})
+
+    summary = "The user wants drafts only, never sent."
+    _, main = use_script(monkeypatch, [], main=[measured("Noted.", COMPACT_AT + 1), measured(summary, 900),
+                                                AIMessage("Drafts only.")])
+    first = await run_turn(settings, "Draft only, never send.", max_steps=10, computer=computer)
+    second = await run_turn(settings, "What did I ask for?", max_steps=10, computer=computer, thread=first.run)
+
+    assert second.reply == "Drafts only."
+    asked = main.received[1]  # the summary call: its prompt and the transcript, no tools
+    assert "Draft only, never send." in asked[-1].text and "What did I ask for?" not in asked[-1].text
+    sent = [m for m in main.received[2] if isinstance(m, HumanMessage)]
+    assert summary in sent[0].text and notes.SUMMARY_NOTICE in sent[0].text and sent[1].text == "What did I ask for?"
+    assert not any("Draft only, never send." == m.text for m in sent)
+    logged = read_events(runs_dir(settings.data_dir) / second.run)
+    started = next(i for i, e in enumerate(logged) if e["type"] == "note" and e["code"] == "compacting")
+    events = [e for e in logged[started:] if e["type"] == "input"]
+    (note,) = [e for e in events if e["message"]["data"]["additional_kwargs"].get("runtime", {}).get("event") == "compacted"]
+    assert note["usage"]["input"] == 900
+    # Read back after the run, the conversation is sent as it was during it.
+    history = (await take_up(file_runs(settings.data_dir).of("local"), first.run)).messages
+    assert [m.text for m in shaped(history[:-1])] == [m.text for m in main.received[2] if not m.type == "system"]
+
+
+async def test_a_failed_summary_is_tried_again_at_the_next_message_and_keeps_the_work_since(settings, computer, monkeypatch):
+    inbox = Inbox()
+
+    def measured(text: str, read: int, *calls: dict) -> AIMessage:
+        return AIMessage(text, tool_calls=list(calls),
+                         usage_metadata={"input_tokens": read, "output_tokens": 20, "total_tokens": read + 20})
+
+    def looking() -> AIMessage:  # the user writes again while the search runs
+        inbox.put("Also add the receipts.")
+        return measured("", COMPACT_AT + 1, tool_call("h", "read_history", query="drafts"))
+
+    class Flaky(ScriptedModel):
+        async def ainvoke(self, input, config=None, **kwargs):
+            self.received.append(list(input))
+            reply = next(self.messages)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply() if callable(reply) else reply
+
+    script = [measured("Noted.", COMPACT_AT + 1), RuntimeError("summary service down"), looking,
+              measured("Drafts only, with receipts.", 900), AIMessage("On it.")]
+    model = Flaky(messages=iter(script), received=[], bindings=[])
+    monkeypatch.setattr(main_agent, "build_chat_model", lambda _spec, _settings, **_: model)
+    first = await run_turn(settings, "Draft only, never send.", max_steps=10, computer=computer)
+    second = await run_turn(settings, "List my drafts.", max_steps=10, computer=computer, thread=first.run, inbox=inbox)
+
+    assert second.reply == "On it."
+    # Without a summary the whole history goes, so the input stays past the limit.
+    assert [m.text for m in model.received[2] if m.type != "system"] == ["Draft only, never send.", "Noted.", "List my drafts."]
+    retried = model.received[3][-1].text  # the summary, tried again once the user wrote mid-turn
+    assert "Draft only, never send." in retried and "List my drafts." in retried and "receipts" not in retried
+    sent = [m for m in model.received[4] if m.type != "system"]
+    assert "Drafts only, with receipts." in sent[0].text and isinstance(sent[1], AIMessage) and sent[1].tool_calls
+    assert isinstance(sent[2], ToolMessage) and sent[3].text == "Also add the receipts."
+
+
+SEARCHED = {
+    "anthropic": [
+        {"type": "text", "text": "I'll look it up."},
+        {"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search", "input": {"query": "taipei 101 hours"}},
+        {"type": "web_search_tool_result", "tool_use_id": "srvtoolu_1", "content": [
+            {"type": "web_search_result", "url": "https://example.org/hours", "title": "Hours", "encrypted_content": "E"},
+        ]},
+        {"type": "text", "text": "It opens at nine.", "citations": [{
+            "type": "web_search_result_location", "url": "https://example.org/hours", "title": "Hours",
+            "encrypted_index": "I", "cited_text": "Open 9:00",
+        }]},
+    ],
+    "openai": [
+        {"type": "web_search_call", "id": "ws_1", "status": "completed", "action": {
+            "type": "search", "query": "taipei 101 hours", "sources": [{"type": "url", "url": "https://example.org/hours"}],
+        }},
+        {"type": "text", "text": "It opens at nine.", "annotations": [{
+            "type": "url_citation", "url": "https://example.org/hours", "title": "Hours",
+            "start_index": 0, "end_index": 17,
+        }]},
+    ],
+}
+
+
+@pytest.mark.parametrize("model", [SMALL, OTHER])
+async def test_a_reply_that_searched_the_web_links_its_sources_and_is_billed_for_the_searches(
+    settings, computer, monkeypatch, model
+):
+    provider = model.partition(":")[0]
+    settings.main_model = model
+    searched = AIMessage(content=SEARCHED[provider], response_metadata={"model_provider": provider})
+    recall = AIMessage(content="", tool_calls=[tool_call("h1", "read_history", query="example.org")])
+    _, main_model = use_script(monkeypatch, [], main=[searched, recall, AIMessage("From example.org.")])
+
+    first = await run_turn(settings, "When does Taipei 101 open today?", max_steps=10, computer=computer)
+    await run_turn(settings, "Which site said so?", max_steps=10, computer=computer, thread=first.run)
+
+    hosted = [tool for tool in main_model.bindings[0]["tools"] if isinstance(tool, dict)]
+    assert hosted == [web_search(model)] and "Search the web" in system_text(main_model.received[0])
+    link = '([example.org](<https://example.org/hours> "Hours"))'
+    (said,) = logged(first, "model", MAIN)
+    assert said["searches"] == ["taipei 101 hours"] and said["text"].endswith(f"It opens at nine. {link}")
+    title = "Hours" if provider == "anthropic" else ""
+    assert said["sources"] == [{"url": "https://example.org/hours", "title": title}]
+    end = logged(first, "end")[-1]
+    assert end["summary"] == said["text"] and end["usage"]["searches"] == 1 and end["cost"]["search"] == 0.01
+    assert link in main_model.received[-1][-1].text  # read_history finds the source
+
+
+async def test_a_connection_without_web_search_offers_none_and_never_mentions_it(settings, computer, monkeypatch):
+    monkeypatch.setattr(main_agent, "web_search", lambda _spec: None)
+    _, main_model = use_script(monkeypatch, [], main=[AIMessage("I can't look that up.")])
+
+    await run_turn(settings, "When does Taipei 101 open today?", max_steps=10, computer=computer)
+
+    assert not any(isinstance(tool, dict) for tool in main_model.bindings[0]["tools"])
+    assert "search the web" not in system_text(main_model.received[0]).lower()
+
+
+async def test_a_reply_the_provider_paused_goes_on_in_the_same_turn(settings, computer, monkeypatch):
+    paused = [AIMessage("Searching", response_metadata={"finish_state": "suspended"}) for _ in range(4)]
+    _, main_model = use_script(monkeypatch, [], main=[*paused, AIMessage("never sent")])
+
+    result = await run_turn(settings, "What happened today?", max_steps=10, computer=computer)
+
+    assert [len(messages) for messages in main_model.received] == [2, 3, 4, 5]  # each resume sends what came
+    assert [event["text"] for event in logged(result, "model", MAIN)] == ["Searching"] * 4
+    assert result.reply == "Searching"

@@ -1,4 +1,4 @@
-"""What every way of signing in shares: who a request comes from, and the Authenticator that says so."""
+"""Shared by every sign-in method: the Identity a request comes from, and the Authenticator that finds it."""
 
 import hashlib
 from collections.abc import Sequence
@@ -21,18 +21,17 @@ class Identity:
 
 
 def identity(kind: str, name: str) -> Identity:
-    """The id hashes the way and the name, so two ways naming the same string are two people, and a name with "/" or
-    ".." in it never reaches a path."""
+    """The id hashes method and name: one name from two methods is two people, and "/" or ".." never reaches a path."""
     return Identity(hashlib.sha256(f"{kind}:{name}".encode()).hexdigest()[:32], name)
 
 
-# Neither no sign-in nor the one token names anybody, so both are one local user.
+# Neither no sign-in nor the shared token names a person, so both map to one local user.
 LOCAL = Identity(LOCAL_USER, "Local user")
 
 
 class Authenticator(Protocol):
-    login: Login | None  # None: there is nothing to sign in to
-    routes: Sequence[Route]  # anyone may call these: the gate lets their paths through
+    login: Login | None  # None when there is nothing to sign in to
+    routes: Sequence[Route]  # open to anyone
 
     def identify(self, request: HTTPConnection) -> Identity | None:
-        """Who sent the request, from what it carries; None when it proves nobody, and the runtime answers 401."""
+        """Who sent the request, from what it carries; None (then 401) when it proves nobody."""

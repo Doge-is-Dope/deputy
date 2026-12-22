@@ -1,8 +1,5 @@
-"""Hold flagged input actions until the user or auto reviewer approves them.
-
-Approval covers one call; silence never approves. Flags are validated with the
-tool schema, and actions needing approval must be sent outside batches.
-Auto review settings are read for each step."""
+"""Holds flagged actions until the user or auto review approves them. Approval covers one call; silence never
+approves. Actions needing approval must be sent outside batches."""
 
 import asyncio
 import json
@@ -27,9 +24,8 @@ MAX_DECLINES = 3
 
 
 class Confirmations:
-    """The steps of one task that ask for the user's approval, each held until they answer, or until auto review lets
-    it through (`review`: the step and its marked screen in, a verdict out) while the user has it on (`auto`, asked as
-    each step comes up)."""
+    """Holds a task's flagged steps until the user answers. While auto review is on (`auto`, checked per step),
+    `review` can let a step through instead."""
 
     def __init__(
         self,
@@ -50,20 +46,20 @@ class Confirmations:
 
     @property
     def exhausted(self) -> bool:
-        """The user declined MAX_DECLINES steps: the task ends, and the main agent hears why."""
+        """Whether the user declined MAX_DECLINES steps, which ends the task."""
         return self.declined >= MAX_DECLINES
 
     async def check(self, request) -> ToolMessage | None:
-        """Why the call must not run, as its result for the agent; or None once it may: it needs no approval, the user
-        approved it, or its arguments are wrong, which the tool itself reports without sending anything."""
+        """Why the call must not run, as its result. None if it may: no approval needed, approved, or invalid
+        arguments (the tool then reports them without sending anything)."""
         call = request.tool_call
-        # A tool that takes the flag is one that can be held: the desktop's (actions.CONFIRMABLE) and any beside them.
+        # Any tool that takes the flag can be held, not only the desktop tools (actions.CONFIRMABLE).
         schema = request.tool.tool_call_schema if request.tool is not None else {}
         fields = schema.get("properties", {}) if isinstance(schema, dict) else schema.model_fields
         if "needs_confirmation" not in fields:
             return None
         try:
-            if isinstance(schema, dict):  # a relayed tool's JSON schema, which validates nothing here
+            if isinstance(schema, dict):  # a relayed tool's JSON schema validates nothing here
                 needed, consequence = confirmation(call["args"])
                 args = {**call["args"], "needs_confirmation": needed, "consequence": consequence}
             else:
@@ -86,7 +82,7 @@ class Confirmations:
         self.approvals.ask(Approval(call["id"], self.log.run, call["name"], consequence, screenshot, time.time()))
         try:
             answer = await self.approvals.wait(call["id"], self.control)
-        finally:  # a run stopped while it waits leaves nothing to answer
+        finally:  # if the run stops while waiting, nothing is left to answer
             self.approvals.clear(call["id"])
         if answer is None:
             self.log.decision(call["id"], "took_control")
@@ -111,8 +107,8 @@ class Confirmations:
         return verdict.allow
 
     async def _marked(self, name: str, args: dict) -> bytes | None:
-        """The screen the agent decided from, where the step acts marked: its points, or the pointer for a click without
-        one. Keys go wherever the focus is, so they mark nothing."""
+        """The screen the step was chosen from, marked at its points, or the pointer for a click without one. Key
+        presses mark nothing."""
         shown = await self.executor.shown()
         if shown is None:
             return None
@@ -120,6 +116,6 @@ class Confirmations:
         if not points and name in ACTIONS and name not in KEYBOARD:
             try:
                 points = [await self.executor.computer.cursor_position()]
-            except ComputerError:  # the screen still shows what the step would act on
+            except ComputerError:  # the unmarked screen still shows the target
                 points = []
         return await asyncio.to_thread(mark, shown.png, points) if points else shown.png

@@ -1,7 +1,6 @@
 import { store } from "@/lib/store"
 
-// Where the settings open, when a line in the conversation opens them: a page and the item on it to show. The
-// settings dialog lives in the sidebar, the lines in the conversation: this store is between them.
+// Connects lines in the conversation to the settings dialog, which lives in the sidebar.
 type OpenedSettings = {
   open: boolean
   page: string | null
@@ -13,7 +12,7 @@ const settings = store<OpenedSettings>({
   item: null,
 })
 
-/** Opens the settings at a page (the last one seen without), and at an item of it, from anywhere on the page. */
+/** From anywhere, at a page (default: the last seen) and an item on it. */
 export function openSettings(
   page: string | null = null,
   item: string | null = null

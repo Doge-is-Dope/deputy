@@ -1,7 +1,5 @@
-// Each theme as the three colors it takes from its editor theme: the background (surface), the text (ink) and the
-// accent, in light and in dark. Every other color is worked out from these three (index.css), except the takeover's:
-// the accent's hue, softened to the default's lightness, chosen by hand since a grey accent has no hue to give. The
-// default is the first; index.css starts from its colors too.
+// Surface, ink and accent per mode, from each editor theme; index.css derives the rest. The takeover color is picked
+// by hand (accent hue, default lightness), since a grey accent has none. The first theme is the default.
 
 export type Variant = "light" | "dark"
 
@@ -20,8 +18,7 @@ const seed = (surface: string, ink: string, accent: string): Seed => ({
 })
 
 export const PRESETS: Preset[] = [
-  // The text's color for the accent too: the send button, the user's message and the focus all in ink and its greys.
-  // An off-white page in light, so what floats on it (menus, the composer) is the whiter.
+  // The accent is the ink. Light mode is off-white, so floating parts (menus, composer) are whiter.
   {
     id: "default",
     name: null,
@@ -70,6 +67,6 @@ export const PRESETS: Preset[] = [
 
 export const DEFAULT_THEME = PRESETS[0]
 
-/** A theme's takeover color, by its id; a theme no longer in the list has the default's. */
+/** A theme no longer listed gets the default's. */
 export const takeoverOf = (id: string, variant: Variant) =>
   (PRESETS.find((each) => each.id === id) ?? DEFAULT_THEME).takeover[variant]

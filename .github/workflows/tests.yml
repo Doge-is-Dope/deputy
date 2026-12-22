@@ -43,7 +43,7 @@ jobs:
         with:
           version: "0.13.9"
           working-directory: runtime
-      - run: uv run --frozen ruff check src tests
+      - run: uv run --frozen ruff check src tests ../clients/cli ../eval ../desktop-launcher
       - run: uv run --frozen pytest tests/unit -q -m "not model"
         env:
           CU_TEST_MONGO_URL: mongodb://localhost:27017/?replicaSet=rs0
@@ -94,13 +94,15 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      # Scan every commit reachable from the checked-out push or PR merge commit.
-      - name: Scan Git history with Gitleaks
-        run: >-
-          docker run --rm --user "$(id -u):$(id -g)"
-          -v "$PWD:/repo:ro"
-          ghcr.io/gitleaks/gitleaks:v8.30.1
-          git /repo --log-opts=HEAD --redact --no-banner
+      # The commits this push or PR adds (the last one when run by hand). Fails when the commit before them is
+      # unknown, as Gitleaks would scan nothing and pass.
+      - name: Scan new commits with Gitleaks
+        env:
+          SINCE: ${{ github.event.before || github.event.pull_request.base.sha || 'HEAD~1' }}
+        run: |
+          git rev-parse --verify "$SINCE^{commit}"
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.30.1 \
+            git /repo --log-opts="$SINCE..HEAD" --redact --no-banner
 
   runtime-audit:
     name: runtime dependency audit

@@ -17,12 +17,11 @@ import type { Remembered } from "@/lib/memory"
 export type Step = {
   key: string
   thought: string
-  call?: ModelEvent["tool_calls"][number] // what the model asked for, before its result arrives
+  call?: ModelEvent["tool_calls"][number] // known before its result arrives
   action?: ActionEvent
-  finished?: string[] // for a step of the plan reported done: what the plan calls each
-  // It needed approval first (the composer asks: middleware/approvals.py): whether auto review looks at it first, as the
-  // user had it when the step came up, and whether it has yet; how it was answered, by whom ("auto": auto review,
-  // with its reason as the note), once it was.
+  finished?: string[] // finish_step only: titles of the plan steps it marks done
+  // Set when the step needed approval (middleware/approvals.py). `reviewed`: auto review has checked it. `by` is
+  // "auto" for auto review, whose reason is the `note`.
   approval?: {
     id: string
     autoReview?: boolean
@@ -33,45 +32,43 @@ export type Step = {
   }
 }
 
-/** What happened in a task: its steps, and the runtime's notes and the user's turns at the desktop among them. */
+/** A task's history: its steps, with the runtime's notes and the user's turns at the desktop in between. */
 export type TaskEntry =
   | { kind: "step"; key: string; step: Step }
   | { kind: "note"; key: string; text: string }
-  // The user had the desktop and the agent waited for it: one line, from the runtime's note that it waits until its
-  // note that the desktop is back, with how long they had it by its count (null while it waits, or if the task ended
-  // meanwhile). Keyed by its place among them, which the page knows before the log does (`waitingFor`).
+  // The user had the desktop, from the userControl note to controlReturned. `seconds` is the runtime's count, null
+  // while waiting or if the task ended first. Keyed by position, which the page knows before the log (`waitingFor`).
   | { kind: "control"; key: string; seconds: number | null }
-  // The desktop was gone and the agent waited for it: one line, from the runtime's note that it went to its note that it
-  // is back, with how long it was gone (null while it is); or to its note that it gave up waiting, which ends the task.
+  // The desktop was gone, from the disconnected note to reconnected (null seconds while gone). A gone note means the
+  // agent gave up, which ends the task.
   | { kind: "offline"; key: string; seconds: number | null; gaveUp?: true }
-  // A rule the user taught that the task was handed over with (the runtime's memoryUsed note): one line each.
+  // A rule the user taught, given to the task at hand-over (memoryUsed note).
   | { kind: "memory"; key: string; id: string; text: string }
 
-/** Work handed over to an agent: to the computer agent, or to the coding agent. */
+/** Work handed to the computer agent or the coding agent. */
 export type Task = {
   key: string
-  agent: string // the agent it was handed to: computer or coding
-  brief: string // what the main agent asked
-  title: string // a few words for the user, the main agent's name for it
-  record: string | null // its own log, which names it on the computer it uses; null until it starts
+  agent: string
+  brief: string
+  title: string // chosen by the main agent
+  record: string | null // its own log, as the computer's status names it; null until it starts
   started: number
   ended: number | null // null while it runs
   outcome: "running" | "done" | "stopped" | "failed"
   entries: TaskEntry[]
-  result: string // what the agent doing it said last, once it ended
-  // The time it waited for the user rather than worked: for a step's answer, for the desktop back. `waitingSince`:
-  // since when it waits now, by the log, if it does.
+  result: string
+  // Time waiting for an approval or the desktop. `waitingSince`: when the current wait began; null when not waiting.
   waited: number
   waitingSince: number | null
 }
 
 export type Item =
-  // Work handed over, shown where it was handed over, under what the main agent said with it.
+  // Placed under the words the main agent handed it over with.
   | { kind: "task"; key: string; task: Task }
-  // Tasks handed over together, in one turn of the main agent, as agents at work: where they were handed over. Keyed
-  // by the first, which it grows out of.
+  // Tasks handed over in one main-agent turn, as one row (groupAgents). Keyed by the first task, whose item it grows
+  // out of.
   | { kind: "agents"; key: string; tasks: Task[] }
-  // Work the runtime turned away before it started, with its structured reason and human-readable result.
+  // Work the runtime turned away before it started.
   | {
       kind: "held"
       key: string
@@ -80,9 +77,8 @@ export type Item =
       reason: NonNullable<ActionEvent["reason"]>
       result: string
     }
-  // What the main agent said along with a call (handing work over, telling a task something, writing its plan): it
-  // goes on after it, so these are words on the way, not its answer. They stay where it said them: a sentence may be
-  // about several agents, or ask the user something. `at`: its model event's place.
+  // Text alongside a tool call: commentary, not the answer, since the agent keeps going. It stays where it was said,
+  // as it may cover several agents. `at`: its model event's index.
   | {
       kind: "commentary"
       key: string
@@ -90,48 +86,55 @@ export type Item =
       time: number
       at: number
     }
-  // The runtime's notes outside any task.
   | { kind: "note"; key: string; text: string }
-  // A message the user sent while the run worked, where an agent first read it.
+  // The web searches a main agent's reply ran, before its words: their queries and the pages they found. `at`: its
+  // model event's index.
+  | {
+      kind: "search"
+      key: string
+      queries: string[]
+      sources: { url: string; title: string }[]
+      at: number
+    }
+  // A steering message, placed where an agent first read it.
   | {
       kind: "message"
       key: string
       id: string
       text: string
       time: number
-      computers: string[] // the saved computers it names, by id
+      computers: string[] // saved computers it names, by id
     }
-  // What the main agent said, where it said it: in a run that works in the background, it talks as it goes.
+  // Placed where it was said; the main agent may reply often while tasks work.
   | { kind: "reply"; key: string; text: string; time: number; at: number }
-  // What the main agent remembered, where it called remember, before what it said after: one chip for the rules one
-  // reply of its saved. `updated`: one of them replaced a rule it had.
+  // Rules saved with remember in one model response, placed before what it said next. `updated`: one replaced a rule.
   | { kind: "memory"; key: string; memories: Remembered[]; updated: boolean }
-  // What the main agent asked the user: open until their next message, or until it asks something else.
+  // Open until the user's next message or another question.
   | {
       kind: "question"
       key: string
       question: string
       options: QuestionOption[]
-      multiple: boolean // several options may be chosen
-      suggestion: string // the answer the agent expects typed, if any
-      time: number // when it was asked: only what is sent later answers it
+      multiple: boolean
+      suggestion: string // shown in the empty message box
+      time: number // only messages sent after this answer it
       answered: boolean
-      answer: { id: string; text: string } | null // the message that answered it, drawn with it
+      answer: { id: string; text: string } | null
     }
 
-/** An answer the main agent offers, the one it recommends first (tools/ask_user.py). */
+/** The recommended option comes first (tools/ask_user.py). */
 export type QuestionOption = { label: string; reason: string }
 
-/** A step of the conversation's plan, as the runtime last showed it (agent/plan.py). */
+/** A plan step as the runtime last showed it (agent/plan.py). */
 export type PlanStep = {
   content: string
   status: "pending" | "in_progress" | "completed"
 }
 
-/** The plan as it last stood, and where: the place of the event that showed it. */
+/** The latest plan, and `at`, the index of the event that showed it. */
 export type Plan = { steps: PlanStep[]; at: number }
 
-/** Whether two plans are the same writing: a thread built again, as it is on every word of a reply, makes a new one. */
+/** Compares content: each rebuild of the thread (every word of a reply) makes a new plan object. */
 export const samePlan = (a: Plan | null, b: Plan | null) =>
   a === b ||
   (a !== null &&
@@ -144,40 +147,41 @@ export const samePlan = (a: Plan | null, b: Plan | null) =>
         step.status === b.steps[index].status
     ))
 
-export type Shot = { name: string; label: string }
+// `key` is its step's: an unchanged screen is the same file, so steps can share a name.
+export type Shot = { key: string; name: string; label: string }
 
 export type Thread = {
   goal: string | null
-  computers: string[] // the saved computers the goal names, by id
-  // What the user attached to the message that began it: files of its first log.
+  computers: string[] // saved computers the goal names, by id
+  // The first message's files, stored with its first log.
   attachments: { file: string; name: string }[]
-  // In the order to show them: each where it happened, a task where it was handed over, done or not.
+  // In display order; a task sits where it was handed over.
   items: Item[]
   end: EndEvent | null
   started: number | null
-  sent: number | null // when what began it was sent
+  sent: number | null
   last: number | null
   screenshots: Shot[]
-  // The main agent is working out what to say: since the user's latest message or a task's end, it has not answered.
+  // The main agent owes an answer since the user's latest message or a task's end.
   thinking: boolean
-  // The steps the main agent listed for the work, if it listed any: each call writes the whole list again.
+  // It is summarizing the conversation before its next model call.
+  compacting: boolean
   plan: Plan | null
-  // Each task the run handed over, by its key, shown alone or among its agents.
+  // Every task by key, whether shown alone or in a row.
   tasks: Map<string, Task>
 }
 
-// The main agent's tool that hands work over to an agent, and the one that tells a task under way something
-// (tools/tasks.py).
+// The main agent's tools for handing work to an agent and for messaging a running task (tools/tasks.py).
 const START_TASK = "start_task"
 const TELL_TASK = "tell_task"
 const ASK_USER = "ask_user"
 const FINISH_STEP = "finish_step"
 const ASK = "ask"
 const REMEMBER = "remember"
-// What remember says it saved (runtime memory/tools.py): the id is the last word of a result that saved one.
+const CREATE_COMPUTER = "create_linux_computer"
+// remember's result on a save (runtime memory/tools.py); the id is the last word.
 const REMEMBERED = /^Remembered as (\S+?)\.?$/
 
-// The runtime's notes, as the conversation tells them in the interface's language.
 function note(event: NoteEvent, messages: Messages): string {
   const { code, data, text } = event
   const { notes } = messages
@@ -209,8 +213,8 @@ function note(event: NoteEvent, messages: Messages): string {
   }
 }
 
-/** What was sent that the log does not have yet. A message a running task has not read is still pending, but the log
- * has it once the main agent read it, before any question that followed; only what is not in the log can answer one. */
+/** Sent messages not in the log yet. The log has one once the main agent reads it, though it stays pending until a
+ * task does. Only these can answer a question. */
 export const unlogged = (thread: Thread, sent: Pending[]) =>
   sent.filter(
     (message) =>
@@ -221,7 +225,6 @@ export const unlogged = (thread: Thread, sent: Pending[]) =>
       )
   )
 
-/** The question still waiting for the user's next message, if any. */
 export const openQuestion = (thread: Thread) =>
   thread.items.findLast(
     (item): item is Extract<Item, { kind: "question" }> =>
@@ -249,23 +252,23 @@ export function buildThread(events: RunEvent[], messages = t()): Thread {
     last: events.at(-1)?.time ?? null,
     screenshots: [],
     thinking: false,
+    compacting: false,
     plan: null,
     tasks: new Map(),
   }
-  // Where each item goes: the index of the event it came from; a task's, just under the words it was handed over with.
+  // Sort position: the event's index. A task sorts just after the words it was handed over with.
   const order = new Map<string, number>()
   const add = (item: Item, at: number) => {
     thread.items.push(item)
     order.set(item.key, at)
   }
-  // The tasks under way, by the runtime's id, which the events of their work carry.
+  // Running tasks by the id their events carry in `task`.
   const running = new Map<string, Task>()
-  // Handed over, their starts not confirmed yet, oldest first.
+  // Tasks handed over whose start the log hasn't confirmed yet, oldest first.
   const handing: Extract<Item, { kind: "task" }>[] = []
-  // Each task's latest step still waiting for its action.
   const open = new Map<Task, Step | null>()
-  // It waits for the user from `time` (a step asked of them, the desktop they have) until it goes on: after
-  // `seconds`, by the runtime's count from when they took the desktop, or since it began waiting.
+  // A wait for the user runs from `time` until the task resumes. It counts as the runtime's `seconds` when given,
+  // else as the time since it began.
   const wait = (work: Task, time: number) => {
     work.waitingSince ??= time
   }
@@ -276,7 +279,7 @@ export function buildThread(events: RunEvent[], messages = t()): Thread {
       work.waited += Math.min(seconds, Math.max(0, time - work.started))
     else if (since !== null) work.waited += Math.max(0, time - since)
   }
-  // The line for the user's turn at the desktop, open while it lasts.
+  // Stays open (null seconds) until the desktop is back.
   const control = (work: Task, seconds: number | null) => {
     const lines = work.entries.filter((entry) => entry.kind === "control")
     const last = lines.at(-1)
@@ -289,7 +292,7 @@ export function buildThread(events: RunEvent[], messages = t()): Thread {
         seconds,
       })
   }
-  // The line for the desktop gone, open while it is; closed as it came back, or as the agent gave up on it.
+  // Stays open until the desktop comes back or the agent gives up.
   const offline = (
     work: Task,
     key: string,
@@ -304,16 +307,15 @@ export function buildThread(events: RunEvent[], messages = t()): Thread {
   }
   const end = (work: Task | null, outcome: Task["outcome"], time: number) => {
     if (!work || work.outcome !== "running") return
-    // What it still waited for the user for ends with it.
     resume(work, time)
     work.outcome = outcome
     work.ended = time
     open.delete(work)
     for (const [id, each] of running) if (each === work) running.delete(id)
   }
-  // Where the main agent handed each task over: a task turned away before it started stays there.
+  // Where each task was handed over; one turned away before starting stays there.
   const handedAt = new Map<string, number>()
-  // Every task in the order it was handed over, which its agent keeps among the others.
+  // In hand-over order, which sets each agent's place in its row (groupAgents).
   const made: Task[] = []
   const task = (
     key: string,
@@ -339,18 +341,23 @@ export function buildThread(events: RunEvent[], messages = t()): Thread {
     made.push(created)
     return created
   }
-  // The chip for the rules the main agent's latest reply remembered, which its next remember call joins; a reply of
-  // its starts the next.
+  // The memory chip of the latest model response; the next response starts a new one.
   let remembered: Extract<Item, { kind: "memory" }> | null = null
-  // The newest plan seen, and what any plan has called each step, so a step later dropped still has a name.
+  // Every step title any plan used is kept, so a step later dropped still has a name.
   let version = -1
   const titles = new Map<string, string>()
-  // The work an event belongs to: the task under way its id names.
   const workOf = (event: RunEvent): Task | undefined =>
     event.task === undefined ? undefined : running.get(event.task)
 
   events.forEach((event, index) => {
     const key = String(index)
+    if (event.type === "note" && event.code === "compacting") {
+      thread.thinking = thread.compacting = true
+      return
+    }
+    // Anything else from the main agent, or the run's end, follows the summary.
+    if (event.type === "end" || ("agent" in event && event.agent === "main"))
+      thread.compacting = false
     switch (event.type) {
       case "start":
         thread.goal = event.goal
@@ -360,14 +367,12 @@ export function buildThread(events: RunEvent[], messages = t()): Thread {
         break
       case "task": {
         if (event.state === "started") {
-          // Handed over just before: its start is when it started.
           const at = handing.findIndex(
             (each) =>
               each.task.agent === event.agent && each.task.brief === event.brief
           )
           if (at < 0) {
-            // No hand-over to match: a task's log read without its turn (lib/logs.ts): its own line, where it
-            // started.
+            // No hand-over, as when a task's log is read alone (lib/logs.ts): its own row where it started.
             const handed = task(
               `task-${index}`,
               event.time,
@@ -398,7 +403,7 @@ export function buildThread(events: RunEvent[], messages = t()): Thread {
       case "note": {
         const work = workOf(event)
         if (event.code === "goal" || event.code === "takeoverRequested") {
-          // The goal and takeover request already have dedicated UI.
+          // The goal and takeover request have their own UI.
         } else if (work && event.code === "userControl") {
           wait(work, event.time)
           control(work, null)
@@ -428,7 +433,6 @@ export function buildThread(events: RunEvent[], messages = t()): Thread {
       }
       case "message": {
         const asked = openQuestion(thread)
-        // Read by the main agent, which answers it.
         thread.thinking = true
         if (asked && event.sent > asked.time) {
           asked.answered = true
@@ -451,10 +455,20 @@ export function buildThread(events: RunEvent[], messages = t()): Thread {
       case "model": {
         if (event.agent === "main") {
           remembered = null
-          // As written, but for the end: a paragraph indented with full-width spaces keeps them, as it did while being
-          // written (trim() takes those too).
+          // trim() would also strip the full-width spaces indenting a first paragraph, which streaming kept.
           const text = event.text.trimEnd()
-          // Each task it hands over at once, keyed by its call's place too.
+          const queries = (event.searches ?? []).filter(Boolean)
+          if (queries.length > 0)
+            add(
+              {
+                kind: "search",
+                key: `${key}-search`,
+                queries,
+                sources: event.sources ?? [],
+                at: index,
+              },
+              index
+            )
           event.tool_calls
             .filter((call) => call.name === START_TASK)
             .forEach((call, n) => {
@@ -471,11 +485,11 @@ export function buildThread(events: RunEvent[], messages = t()): Thread {
                 task: started,
               }
               handing.push(item)
-              // Under the words it was handed over with, in the same reply (as a hand-over turned away is, below).
+              // Just after the words it was handed over with, as a turned-away hand-over is below.
               add(item, index + 0.5)
               handedAt.set(started.key, index)
             })
-          // Its words: said with a call, words on the way; otherwise its reply.
+          // Text with a tool call is commentary. Text alone is the reply.
           if (text && event.tool_calls.length > 0) {
             add(
               {
@@ -499,13 +513,12 @@ export function buildThread(events: RunEvent[], messages = t()): Thread {
               index
             )
           }
-          // A turn that calls tools goes on after their results; one that calls none has answered.
           thread.thinking = event.tool_calls.length > 0
           break
         }
         const work = workOf(event)
         if (!work) break
-        // A turn that calls no tool is the end of the work: what it says is the result.
+        // No tool call: the work ends and its text is the result.
         if (event.tool_calls.length === 0) {
           if (event.text.trim()) work.result = event.text.trim()
           open.set(work, null)
@@ -537,14 +550,14 @@ export function buildThread(events: RunEvent[], messages = t()): Thread {
       }
       case "action": {
         if (event.agent === "main") {
-          // Telling a task something or asking the user ends the main agent's turn too (middleware/chat.py).
+          // Messaging a task or asking the user also ends the main agent's turn (middleware/chat.py).
           if (
             (event.tool === TELL_TASK || event.tool === ASK_USER) &&
             event.status === "success"
           )
             thread.thinking = false
           if (event.tool === ASK_USER && event.status === "success") {
-            // Only its latest question waits; one it asks anew takes the place of one nobody answered.
+            // A new question replaces an unanswered one.
             thread.items = thread.items.filter(
               (item) => item.kind !== "question" || item.answered
             )
@@ -564,11 +577,20 @@ export function buildThread(events: RunEvent[], messages = t()): Thread {
               index
             )
           }
+          if (event.tool === CREATE_COMPUTER && event.computer)
+            add(
+              {
+                kind: "note",
+                key,
+                text: messages.notes.computerCreated(event.computer.name),
+              },
+              index
+            )
           const saved =
             event.tool === REMEMBER && event.status === "success"
               ? REMEMBERED.exec(event.result.trim())?.[1]
               : undefined
-          // The rule as given; none for one turned away (no project, nothing to replace).
+          // A refused save (no project, nothing to replace) adds nothing.
           if (saved) {
             const memory = { id: saved, text: String(event.args.rule ?? "") }
             const updated = Boolean(event.args.replaces)
@@ -587,8 +609,7 @@ export function buildThread(events: RunEvent[], messages = t()): Thread {
           }
           if (event.tool !== START_TASK) break
           if (event.reason) {
-            // Turned away before it started (e.g. another task had the computer): never ran.
-            // The hand-over it answers, by its agent and brief.
+            // Turned away before it started (e.g. another task had the computer). Found by agent and brief.
             const at = handing.findIndex(
               (each) =>
                 each.task.agent === String(event.args.agent ?? "") &&
@@ -605,15 +626,13 @@ export function buildThread(events: RunEvent[], messages = t()): Thread {
                 result: event.result,
               }
               thread.items[thread.items.indexOf(turned)] = held
-              // Under what the main agent said with it, in the same reply.
               order.set(
                 held.key,
                 (handedAt.get(turned.key) ?? Number(key)) + 0.5
               )
             }
           } else {
-            // A turn that has handed work over ends there (middleware/chat.py): nothing asks the main agent for more
-            // until the task ends or the user writes.
+            // Handing work over ends the turn until the task ends or the user writes (middleware/chat.py).
             thread.thinking = false
           }
           break
@@ -621,8 +640,10 @@ export function buildThread(events: RunEvent[], messages = t()): Thread {
         const work = workOf(event)
         if (!work) break
         const step = open.get(work)
+        let stepKey = key
         if (step && !step.action && step.call?.name === event.tool) {
           step.action = event
+          stepKey = step.key
         } else {
           work.entries.push({
             kind: "step",
@@ -633,6 +654,7 @@ export function buildThread(events: RunEvent[], messages = t()): Thread {
         open.set(work, null)
         if (event.screenshot) {
           thread.screenshots.push({
+            key: stepKey,
             name: event.screenshot,
             label: `#${event.n} ${describeAction(event.tool, event.args, messages.actions).label}`,
           })
@@ -655,7 +677,7 @@ export function buildThread(events: RunEvent[], messages = t()): Thread {
         const step = open.get(work)
         if (step?.approval?.id === event.id) {
           step.approval.reviewed = true
-          // Auto review has looked: what it lets through waited for nobody, the rest is asked of the user from now.
+          // An allowed step never waited for the user; otherwise the wait starts now.
           work.waitingSince = event.allow ? null : event.time
         }
         break
@@ -700,7 +722,7 @@ export function buildThread(events: RunEvent[], messages = t()): Thread {
         }
         break
       case "input":
-        // A message the runtime gave the main agent (a task's result, its status): it is the main agent's turn.
+        // A message to the main agent (a task's result or status) makes it its turn.
         if (event.agent === "main") thread.thinking = true
         if (event.attachments && thread.attachments.length === 0)
           thread.attachments = event.attachments
@@ -719,10 +741,8 @@ export function buildThread(events: RunEvent[], messages = t()): Thread {
   return thread
 }
 
-/** Tasks handed over together, in one turn of the main agent, show as one line of agents, where they were handed over.
- * One handed over in a later turn is a line of its own, however the others are doing: the conversation keeps the order
- * things happened in, with what the main agent said between them between them. Each agent its own work, opened on its
- * own, in the order they were handed over, so none moves as one ends. */
+/** One row of agents per main-agent turn, so the main agent's words stay in order between rows. Agents keep their
+ * hand-over order, so none moves when one ends. */
 function groupAgents(
   thread: Thread,
   made: Task[],
@@ -746,7 +766,7 @@ function groupAgents(
   for (const batch of batches) {
     if (batch.length < 2) continue
     const mine = items.filter((item) => batch.includes(item.task))
-    // Keyed by the first handed over, which stays first: as tasks end, the item stays the same one, open or not.
+    // The first task stays first, so the row stays the same item (and stays open) as tasks end.
     const one: Item = { kind: "agents", key: batch[0].key, tasks: batch }
     thread.items[thread.items.indexOf(mine.at(-1)!)] = one
     thread.items = thread.items.filter(
@@ -755,10 +775,7 @@ function groupAgents(
   }
 }
 
-/**
- * Steps in a row: what the agent said as it took the first, if it said anything, and
- * the steps, notes and turns at the desktop till it says something again.
- */
+/** What the agent said, then its steps, notes and desktop turns until it says something again. */
 export type Phase = {
   kind: "phase"
   key: string
@@ -766,7 +783,7 @@ export type Phase = {
   entries: TaskEntry[]
 }
 
-/** A step of the plan reported done, or a question to the main agent: lines of their own, not folded with the actions. */
+/** Steps that mark plan steps done or ask the main agent get lines of their own. */
 export function isPlanLine(step: Step): boolean {
   const { tool } = stepTool(step)
   return (
@@ -774,10 +791,7 @@ export function isPlanLine(step: Step): boolean {
   )
 }
 
-/**
- * A task's entries in groups of steps, a new one wherever the agent says something; notes before any step stay as
- * they are.
- */
+/** A new phase starts wherever the agent says something. Notes before any step stay ungrouped. */
 export function phasesOf(entries: TaskEntry[]): (TaskEntry | Phase)[] {
   const out: (TaskEntry | Phase)[] = []
   let phase: Phase | null = null
@@ -802,17 +816,15 @@ export function phasesOf(entries: TaskEntry[]): (TaskEntry | Phase)[] {
   return out
 }
 
-/** What a step does: the tool it ran, or was asked to, with its arguments. */
 export const stepTool = (step: Step) => ({
   tool: step.action?.tool ?? step.call?.name ?? "",
   args: step.action?.args ?? step.call?.args ?? {},
 })
 
-/** A step that failed: an error, not an action held back on purpose (which has its reason). */
+/** An action held back on purpose has a reason and does not count. */
 export const stepFailed = (step: Step) =>
   step.action?.status === "error" && !step.action.reason
 
-/** The step the agent has asked for and has no result of yet. */
 export function stepUnderWay(task: Task): Step | null {
   const last = task.entries.findLast((entry) => entry.kind === "step")
   return last?.kind === "step" && !last.step.action && last.step.call
@@ -820,16 +832,14 @@ export function stepUnderWay(task: Task): Step | null {
     : null
 }
 
-/** The last step a task asked for, by its key: under way or done. */
+/** The last step a task asked for, running or done. */
 export function lastAsked(task: Task): string | null {
   const last = task.entries.findLast((entry) => entry.kind === "step")
   return last?.kind === "step" && last.step.call ? last.key : null
 }
 
-/**
- * What the agent working on a task does now: the step under way, or that it thinks about its next. A step done
- * within its shortest time on show (`lately`, its key) is still said, so one over at once doesn't only flicker by.
- */
+/** The step under way, or thinking. A step finished within its minimum display time (`lately`) still shows, so a
+ * quick step doesn't flicker past. */
 export function doingNow(task: Task, lately: string | null = null): string {
   const call = stepUnderWay(task)?.call
   if (call?.name === ASK) return t().run.work.waiting.answer
@@ -844,13 +854,13 @@ export function doingNow(task: Task, lately: string | null = null): string {
     : t().run.busy.model
 }
 
-/** Whether the log has the agent waiting for the desktop the user has: its last line for their turn still open. */
+/** Whether its last control line is open: the agent waits for the desktop back. */
 export function awaitingDesktop(task: Task): boolean {
   const turn = task.entries.findLast((entry) => entry.kind === "control")
   return turn?.kind === "control" && turn.seconds === null
 }
 
-/** Current user-wait start: approval or takeover from the log, or the fresher runtime status. */
+/** The earlier of the log's wait start (none while auto review is pending) and the status's (`took`). */
 export function waitingFor(
   task: Task,
   took: number | null = null
@@ -865,7 +875,7 @@ export function waitingFor(
     : Math.min(logged, took)
 }
 
-/** How long a task has worked by `until`: since it started, less the time it waited for the user (`since`, now). */
+/** Time since start up to `until`, minus waits for the user, including one open since `since`. */
 export function workedFor(
   task: Task,
   until: number,
@@ -876,7 +886,7 @@ export function workedFor(
   return Math.max(0, until - task.started - task.waited - waiting)
 }
 
-/** The task under way on the computer, or else any under way, if one is. */
+/** The task under way on the computer, else any under way. */
 export const runningTask = (thread: Thread): Task | null => {
   const tasks = [...thread.tasks.values()].filter(
     (task) => task.outcome === "running"
@@ -884,7 +894,7 @@ export const runningTask = (thread: Thread): Task | null => {
   return tasks.find((task) => task.agent === "computer") ?? tasks[0] ?? null
 }
 
-/** The rules the run's tasks were handed over with (their memoryUsed notes), each once, in the order first cited. */
+/** Rules from the tasks' memoryUsed notes, each once, in order first cited. */
 export function citedMemories(thread: Thread): Remembered[] {
   const cited = new Map<string, Remembered>()
   for (const task of thread.tasks.values())

@@ -11,12 +11,9 @@ import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
 import { isComposing } from "@/lib/keys"
 
-/**
- * Enter and Esc answer what the composer asks while the focus is in its text or on nothing, so it can stay where it is
- * as the question comes. Anything else with the focus keeps its keys: Enter on 「拒絕」 declines, on a link opens it,
- * and in the live view types on the desktop. So do the @ list, the composer's Enter that sends what is written, a
- * picture being marked up, and Chinese input. A held key answers nothing.
- */
+/** Enter and Esc answer the composer's question while focus is in its text or on nothing, so focus can stay put.
+ * Anything else with focus keeps its keys (「拒絕」, links, the live view, the @ list, image markup, input methods), as
+ * does Enter that sends a written message. A held key answers nothing. */
 export function useAnswerKeys(
   keys: Partial<Record<"Enter" | "Escape", () => void>> | null,
   text: RefObject<HTMLTextAreaElement | null>
@@ -44,7 +41,7 @@ type AnswerChoice = {
   disabled?: boolean
 }
 
-/** A question's two answers; `byEnter` false when Enter does something else meanwhile (sends what is written). */
+/** A question's two answers. `byEnter` is false while Enter does something else (sending a written message). */
 export type Ask = {
   key: string
   decline: AnswerChoice
@@ -81,7 +78,7 @@ export function AnswerPair({
   )
 }
 
-/** As tall as the composer's send button with its margin; the key hint hides on touch screens. */
+/** As tall as the composer's send button plus its margin. The key hint is hidden on touch screens. */
 function Answer({
   primary = false,
   shortcut,

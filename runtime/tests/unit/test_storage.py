@@ -3,15 +3,20 @@ import fcntl
 import json
 import threading
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
 from computer_use.config import Settings
+from computer_use.files import run_key
 from computer_use.files.local import LocalFileStore
 from computer_use.adapters import build_stores
 from computer_use.storage import ALL, FORMAT, TASK, TURN, cursor_of
 from computer_use.storage.files import FileRunStore, FileRuns
 from conftest import MemoryFileStore, file_runs, runs_dir
+from computer_use.storage.rebuild import main
+from pymongo.asynchronous.collection import AsyncCollection
+from pymongo.errors import AutoReconnect
 
 
 @pytest.fixture
@@ -99,25 +104,27 @@ async def test_a_summary_reads_the_title_project_actions_and_end_off_the_events(
     assert summary.ended is not None and summary.ended >= summary.started
 
 
-async def test_files_are_kept_by_name_and_a_name_given_twice_replaces(store):
-    run = await store.create()
-    await store.put_file(run, "001-key.png", b"one")
-    await store.put_file(run, "001-key.png", b"two")
-    await store.put_file(run, "thumbs/160/001-key.png.webp", b"small")
-    assert await store.get_file(run, "001-key.png") == b"two"
-    assert await store.get_file(run, "thumbs/160/001-key.png.webp") == b"small"
+async def test_media_is_kept_once_per_conversation_named_by_its_content(store):
+    thread = await store.create()
+    one = await store.keep(thread, b"one", "png")
+    store.put_media = AsyncMock(wraps=store.put_media)
+    assert await store.keep(thread, b"one", "png") == one
+    store.put_media.assert_not_awaited()
+    assert await store.keep(thread, b"two", "png") != one
+    assert one.endswith(".png") and await store.get_media(thread, one) == b"one"
+    await store.put_media(thread, f"thumbs/160/{one}.webp", b"small")
+    assert await store.get_media(thread, f"thumbs/160/{one}.webp") == b"small"
     with pytest.raises(FileNotFoundError):
-        await store.get_file(run, "002-key.png")
+        await store.get_media(thread, "002-key.png")
 
 
-async def test_the_file_store_keeps_a_runs_files_beside_its_record(tmp_path):
+async def test_the_file_store_keeps_a_conversations_media_in_a_folder_of_its_own(tmp_path):
     store = file_runs(tmp_path).of("local")
     run = await store.create()
     store.append(run, start(run))
-    await store.put_file(run, "001-key.png", b"png")
-    assert sorted(path.name for path in (runs_dir(tmp_path) / run).iterdir()) == [
-        "001-key.png", "steps.jsonl",
-    ]
+    name = await store.keep(run, b"png", "png")
+    assert [path.name for path in (runs_dir(tmp_path) / run).iterdir()] == ["steps.jsonl"]
+    assert (tmp_path / "users" / "local" / "threads" / run / name).read_bytes() == b"png"
 
 
 async def test_a_run_store_keeps_its_files_in_the_files_store_it_is_given(tmp_path):
@@ -125,8 +132,8 @@ async def test_a_run_store_keeps_its_files_in_the_files_store_it_is_given(tmp_pa
     store = FileRunStore(tmp_path, files).of("alice")
     run = await store.create()
     store.append(run, start(run))
-    await store.put_file(run, "001-key.png", b"png")
-    assert files.kept == {f"users/alice/runs/{run}/001-key.png": b"png"}
+    name = await store.keep(run, b"png", "png")
+    assert files.kept == {f"users/alice/threads/{run}/{name}": b"png"}
     await store.delete(run)
     assert files.kept == {}
 
@@ -136,14 +143,14 @@ async def test_deleting_a_conversation_erases_its_runs_records_and_files(store):
     store.append(first, start(first, at=1))
     store.append(second, start(first, at=2))
     store.append(other, start(other, at=3))
-    await store.put_file(first, "001-key.png", b"png")
-    await store.put_file(other, "001-key.png", b"kept")
+    gone = await store.keep(first, b"png", "png")
+    kept = await store.keep(other, b"kept", "png")
     assert await store.delete(first) == [first, second]
     assert [each.id for each in (await store.conversations()).items] == [other] and await store.runs(first) == []
     assert await store.events(first) == [] and await store.events(second) == []
-    assert await store.get_file(other, "001-key.png") == b"kept"
+    assert await store.get_media(other, kept) == b"kept"
     with pytest.raises(FileNotFoundError):
-        await store.get_file(first, "001-key.png")
+        await store.get_media(first, gone)
     assert await store.delete(first) == [] and await store.delete("nope") == []
 
 
@@ -154,13 +161,21 @@ async def test_conversations_fold_their_runs_and_list_most_recently_active_first
     store.append(second, start(second, "tidy up", at=2))
     store.append(third, start(first, "and save", at=3))
     store.append(third, {"type": "title", "text": "Notepad notes", "by": "user"})
+    store.append(first, {"type": "star", "starred": True, "by": "user"})
     everything = (await store.conversations()).items
-    assert [(each.id, each.title, each.goal, each.project, each.last, each.latest.id) for each in everything] == [
-        (first, "Notepad notes", "open notepad", "p1", 3, third), (second, None, "tidy up", None, 2, second),
+    assert [(each.id, each.title, each.goal, each.project, each.starred, each.last, each.latest.id)
+            for each in everything] == [
+        (first, "Notepad notes", "open notepad", "p1", True, 3, third),
+        (second, None, "tidy up", None, False, 2, second),
     ]
     assert [each.id for each in (await store.conversations(project="p1")).items] == [first]
     assert [each.id for each in (await store.conversations(project=None)).items] == [second]
     assert (await store.conversations(project="p2")).items == []
+    # Starred ones list apart; left out of a project's list only when asked, so the project still has them.
+    assert [each.id for each in (await store.conversations(starred=True)).items] == [first]
+    assert (await store.conversations(project="p1", starred=False)).items == []
+    store.append(first, {"type": "star", "starred": False, "by": "user"})
+    assert [each.id for each in (await store.conversations(project="p1", starred=False)).items] == [first]
 
 
 async def test_a_page_of_conversations_continues_from_the_one_before_by_its_cursor(store):
@@ -176,6 +191,14 @@ async def test_a_page_of_conversations_continues_from_the_one_before_by_its_curs
     assert [each.id for each in second.items] == newest_first[3:6] and second.next is not None
     third = await store.conversations(before=second.next, limit=3)
     assert [each.id for each in third.items] == newest_first[6:] and third.next is None
+    # Starred ones left out, the pages are still full: the filter comes before the limit.
+    store.append(threads[4], {"type": "star", "starred": True})
+    unstarred = [each for each in newest_first if each != threads[4]]
+    page = await store.conversations(limit=3, starred=False)
+    assert [each.id for each in page.items] == unstarred[:3]
+    page = await store.conversations(before=page.next, limit=3, starred=False)
+    assert [each.id for each in page.items] == unstarred[3:6]
+    store.append(threads[4], {"type": "star", "starred": False})
     # A conversation active since does not move the page: the cursor is a place, not an offset.
     run = await store.create()
     store.append(run, start(run, "task 8", at=8))
@@ -191,7 +214,8 @@ async def test_the_revision_moves_with_the_list_and_not_with_a_runs_other_events
     seen = [await store.revision()]
     run = await store.create()
     seen.append(await store.revision())
-    for event in (start(run), {"type": "title", "text": "Start"}, {"type": "project", "project": "p1"}, {"type": "end"}):
+    for event in (start(run), {"type": "title", "text": "Start"}, {"type": "project", "project": "p1"},
+                  {"type": "star", "starred": True}, {"type": "end"}):
         store.append(run, event)
         seen.append(await store.revision())
     assert seen == sorted(seen) and len(set(seen)) == len(seen)
@@ -234,7 +258,7 @@ async def projections(store, user: str = "local") -> tuple[list[dict], list[dict
 
 async def every_kind_of_run(runs) -> tuple[str, str, str]:
     """Appends runs that touch every projected field: a conversation of two runs, titled by the runtime and then the
-    user, moved into a project; desktop and main agent actions; an end in error; a run in an old format."""
+    user, moved into a project and starred; desktop and main agent actions; an end in error; a run in an old format."""
     first, second, other, old = [await runs.create() for _ in range(4)]
     runs.append(first, start(first, "open notepad", at=1) | {"project": "p1"})
     runs.append(first, {"type": "title", "text": "Notepad"})
@@ -245,6 +269,7 @@ async def every_kind_of_run(runs) -> tuple[str, str, str]:
     runs.append(second, {"type": "title", "text": "Notes", "by": "user"})
     runs.append(second, {"type": "title", "text": "Later by the runtime"})
     runs.append(first, {"type": "project", "project": "p2", "by": "user"})
+    runs.append(first, {"type": "star", "starred": True, "by": "user"})
     runs.append(other, start(other, "tidy up", at=2))
     runs.append(other, {"type": "end", "stop_reason": "error"})
     runs.append(old, start(old, version=3))
@@ -312,21 +337,21 @@ async def test_rebuilding_erases_the_runs_of_an_older_format_with_their_files(mo
     runs.append(kept, start(kept, at=1))
     runs.append(old, start(old, version=FORMAT - 1, at=2))
     bobs.append(bobs_old, start(bobs_old, version=FORMAT - 1, at=3))
+    name = await runs.keep(kept, b"png", "png")
+    for view, run in ((runs, old), (bobs, bobs_old)):  # an older format kept its files by run
+        await view.files.put(f"{run_key(view.user, run)}001-key.png", b"png")
     for view, run in ((runs, kept), (runs, old), (bobs, bobs_old)):
-        await view.put_file(run, "001-key.png", b"png")
         await view.flush(run)
     assert await mongo_store.rebuild("local") == (1, 1, 1)
     assert await runs.events(old) == [] and len(await runs.events(kept)) == 1
-    assert await runs.get_file(kept, "001-key.png") == b"png"
+    assert await runs.get_media(kept, name) == b"png"
     with pytest.raises(FileNotFoundError):
-        await runs.get_file(old, "001-key.png")
-    assert len(await bobs.events(bobs_old)) == 1 and await bobs.get_file(bobs_old, "001-key.png") == b"png"
+        await runs.files.get(f"{run_key('local', old)}001-key.png")
+    assert len(await bobs.events(bobs_old)) == 1 and await bobs.files.get(f"{run_key('bob', bobs_old)}001-key.png") == b"png"
 
 
 @pytest.mark.mongo
 def test_rebuilding_one_user_from_the_command_line(tmp_path, mongo_url, capsys):
-    from computer_use.storage.rebuild import main
-
     settings = Settings(_env_file=None, database_url=mongo_url, data_dir=tmp_path)
 
     async def broken(user):
@@ -351,21 +376,22 @@ def test_rebuilding_one_user_from_the_command_line(tmp_path, mongo_url, capsys):
 
 
 def test_rebuilding_a_files_store_erases_older_format_runs_and_leaves_folders_without_a_record(tmp_path, capsys):
-    from computer_use.storage.rebuild import main
-
     async def written():
         runs = file_runs(tmp_path).of("local")
         kept, old, files_only = await runs.create(), await runs.create(), await runs.create()
         runs.append(kept, start(kept, at=1))
         runs.append(old, start(old, version=FORMAT - 1, at=2))
-        for run in (kept, old, files_only):  # files_only: a database's run, whose record is not here
-            await runs.put_file(run, "001-key.png", b"png")
-        return kept, files_only
+        for run in (kept, old, files_only):  # files_only: an older database run's files, whose record is not here
+            await runs.files.put(f"{run_key('local', run)}001-key.png", b"png")
+        for run in (kept, old):
+            await runs.keep(run, b"screen", "png")
+        return kept, old, files_only
 
-    kept, files_only = asyncio.run(written())
+    kept, old, files_only = asyncio.run(written())
     assert main([], Settings(_env_file=None, data_dir=tmp_path, database_url="")) == 0
     assert capsys.readouterr().out == "local: 1 runs, 1 conversations, 1 older-format runs erased\n"
     assert sorted(path.name for path in runs_dir(tmp_path).iterdir()) == sorted([kept, files_only])
+    assert [path.name for path in (tmp_path / "users" / "local" / "threads").iterdir()] == [kept]  # with its media
 
 
 async def test_the_file_store_parses_records_off_the_event_loop(tmp_path, monkeypatch):
@@ -395,9 +421,6 @@ async def test_the_file_store_scans_once_for_the_lists_asked_for_at_once(tmp_pat
 async def test_a_failed_write_is_logged_the_runs_others_go_on_and_its_flush_raises_it_once(
     mongo_store, monkeypatch, caplog,
 ):
-    from pymongo.asynchronous.collection import AsyncCollection
-    from pymongo.errors import AutoReconnect
-
     insert = AsyncCollection.insert_one
 
     async def flaky(self, document, *args, **kwargs):
@@ -507,14 +530,14 @@ async def test_a_users_view_reaches_none_of_another_users_runs(stores):
     assert stores.of("alice") is alice and alice.user == "alice"
     run = await alice.create()
     alice.append(run, start(run, "alice's notepad") | {"user": "alice"})
-    await alice.put_file(run, "001-key.png", b"png")
+    name = await alice.keep(run, b"png", "png")
     assert [each.id for each in (await alice.conversations()).items] == [run]
     assert [each.id for each in await alice.runs(run)] == [run] and [hit.conversation.id for hit in await alice.search("notepad")] == [run]
 
     assert (await bob.conversations()).items == [] and await bob.runs(run) == [] and await bob.search("notepad") == []
     assert await bob.events(run) == []
     with pytest.raises(FileNotFoundError):
-        await bob.get_file(run, "001-key.png")
+        await bob.get_media(run, name)
     assert await bob.delete(run) == [] and [each.id for each in await alice.runs(run)] == [run]
     assert await bob.revision() == 0 < await alice.revision()
 

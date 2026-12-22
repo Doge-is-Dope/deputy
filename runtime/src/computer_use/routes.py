@@ -1,4 +1,4 @@
-"""What the API's routes read of a request alike."""
+"""Request parsing shared by the API's routes."""
 
 from starlette.exceptions import HTTPException
 from starlette.requests import Request

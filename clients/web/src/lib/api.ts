@@ -5,8 +5,7 @@ import { answered } from "@/lib/session"
 export type Owner = "agent" | "user"
 // How a log ended: a turn's ("replied", "cancelled", "error"), or a task's ("ended", "stopped", "error").
 type StopReason = "replied" | "cancelled" | "error" | "ended" | "stopped"
-// Why a run failed, as the runtime codes it (agent/failures.py, which says what each covers). The page says each in
-// words (run.errors) and puts the code only in the report the user copies.
+// Why a run failed (agent/failures.py). The page shows it in words (run.errors); the code is only in copied reports.
 export type ErrorCode =
   | "E-DESKTOP"
   | "E-MODEL-KEY"
@@ -19,10 +18,10 @@ export type ErrorCode =
 /** An agent's model ("provider:model") and reasoning effort. */
 export type Choice = { model: string; effort: string }
 
-/** Whether the main agent learns rules from the user's interventions, and whether a run is told those it has. */
+/** `learn`: whether the main agent learns rules from the user's interventions. `use`: whether runs get saved rules. */
 export type MemoryChoice = { learn: boolean; use: boolean }
 export type RunChoices = {
-  /** Model and effort overrides by agent. An omitted override takes the runtime default. */
+  /** Overrides by agent; an omitted field takes the runtime default. */
   agents: Record<string, Partial<Choice>>
   approvals: Approvals
   memory: MemoryChoice
@@ -43,63 +42,86 @@ type RunMessage = {
 export type ModelUnavailable = "no_api_key"
 
 export type Status = {
-  // Each agent's model and effort as the runtime starts it, by agent: "main", then those it hands work to; a value, or
-  // "follow" (the main agent's). What the user chooses over them is kept in this browser (lib/choices.ts): the runtime
-  // is shared by many users and keeps none of their choices.
+  // Runtime defaults by agent, "main" first; "follow" means the main agent's. Overrides live in this browser
+  // (lib/choices.ts) because the runtime is shared and stores no user choices.
   defaults: Record<string, Choice>
   title_model: Choice // runtime-managed, displayed read-only
-  // What the settings page offers
   models: {
     id: string
     name: string
     efforts: string[]
     unavailable: ModelUnavailable | null
   }[]
-  titles_revision: number // changes as a conversation is named, during a run or after it (agent/title.py)
-  running: Running[] // every session in progress, one per conversation at most
+  titles_revision: number // changes whenever a conversation gets a name (agent/title.py)
+  running: Running[] // one per conversation at most
   error: { run: string; message: string } | null
-  // Where the coding agent's commands run; null when the runtime has none, and then no coding agent either.
+  // Where the coding agent's commands run; null means no runner and so no coding agent.
   code_runner: { connected: boolean; detail: string } | null
   ice_servers: RTCIceServer[] // for the live view; a TURN server when the runtime runs in Docker
-  desktops: DesktopStatus[] // the connected computers
+  desktops: DesktopStatus[]
+  local_computers: boolean // whether the user may create a Linux computer here
 }
 
 /** A connected computer as /api/status lists it. */
 export type DesktopStatus = {
   id: string
   name: string
-  os: "windows" | "linux" // the system the runtime judges it runs
-  // final: not connected, and waiting will not soon change that (a refused sign-in, a computer that does not answer)
-  computer: { connected: boolean; detail: string; final: boolean }
+  os: "windows" | "linux"
+  // `final`: waiting won't fix it soon (a refused sign-in, no answer)
+  // `reason`: a code for why it is not connected, or "" (ComputerReason)
+  computer: {
+    connected: boolean
+    detail: string
+    final: boolean
+    reason: ComputerReason | ""
+  }
   control: { owner: Owner; since: number; reason: string }
   active: string | null // the log of the task using it
-  approval: Approval | null // the step that task waits for the user to approve
+  approval: Approval | null
   /** Commands on the Windows machine itself; null when no host is set. */
   windows_tools: { connected: boolean; detail: string } | null
 }
 
-/** A computer the user saved (storage/desktops.py); its secrets never come back, only whether it has them. */
+/** Why a computer is not connected, or was not saved or started (computers/__init__.py). The page words each one. */
+export type ComputerReason =
+  | "unreachable"
+  | "sign_in_refused"
+  | "certificate_changed"
+  | "no_secret_key"
+  | "no_password"
+  | "name_taken"
+  | "launcher_off"
+  | "user_limit"
+  | "host_full"
+  | "start_failed"
+
+/** A computer the user saved (storage/desktops.py): one reached over Remote Desktop, or a Linux one this runtime
+ * starts (local). Its secrets are never returned, only whether it has them. */
 export type SavedComputer = {
   id: string
   name: string
-  kind: "rdp" | "x11"
-  address: string
+  kind: "rdp" | "local"
+  address: string // rdp only
+  os: "windows" | "linux"
   username: string
   domain: string
+  tools_address: string // the saved Windows Tools URL's host:port, without its token; "" if none or saved before
   has_password: boolean
   has_tools: boolean
+  reason: ComputerReason | "" // why it can't connect here now
 }
 
-/** What saving a computer sends: a secret left out is kept, an empty one removed. */
-export type ComputerFields = Omit<
+/** The fields sent to save a computer. A secret left out is kept, and an empty one is removed. The runtime gives a
+ * remote computer Windows and a local one Linux. */
+export type ComputerFields = Pick<
   SavedComputer,
-  "id" | "has_password" | "has_tools"
+  "name" | "kind" | "address" | "username" | "domain"
 > & {
   password?: string
   tools_url?: string
 }
 
-/** The connected computer one of these logs is using; null when none of them has one. */
+/** The connected computer one of these logs is using, or null. */
 export const desktopFor = (
   status: { desktops: readonly DesktopStatus[] } | null,
   logs: readonly string[]
@@ -108,8 +130,7 @@ export const desktopFor = (
     (each) => each.active !== null && logs.includes(each.active)
   ) ?? null
 
-/** The computer the page shows: the one chosen in the panel's tabs while it is connected, else the one the session
- * of conversation `thread` works on, else the first; null while none is connected. */
+/** The shown computer: the picked tab if connected, else the one `thread`'s session uses, else the first. */
 export function shownDesktop(
   status: Status,
   chosen: string | null,
@@ -127,73 +148,72 @@ export function shownDesktop(
 const onDesktop = (desktop: string, path: string) =>
   `/api/desktops/${desktop}/${path}`
 
-/**
- * A session in progress (agent/session.py): the user's message, the main agent's turns and the tasks they hand over,
- * until it is quiet.
- */
+/** A session in progress (agent/session.py): a message, the main agent's turns and their tasks, until all end. */
 export type Running = {
-  run: string // its first turn's log, which names the session
+  run: string // its first turn's log, whose id is also the session's
   thread: string
-  goal: string // the message it began with, for a page that did not send it
-  turn: string | null // the log of the main agent's turn under way, if one is
-  tasks: string[] // the logs of its tasks at work
-  pending: Pending[] // sent while it works, steering it, not read by its agents yet
-  queued: Pending[] // sent to wait for it to end, which then starts the next session with them
-  read: string[] // the ids of the messages its agents have read
+  goal: string // its first message, for pages that didn't send it
+  turn: string | null // the main agent's current turn's log, if any
+  tasks: string[]
+  pending: Pending[] // steering messages its agents haven't read yet
+  queued: Pending[] // messages that start the next session once it ends
+  read: string[] // ids of messages its agents have read
 }
 export type Pending = { id: string; text: string }
 
 /** A step the computer-use agent asks the user to approve before it is sent (middleware/approvals.py). */
 export type Approval = {
-  id: string // the tool call's: an answer approves only this step
+  id: string // the tool call's id, so an answer applies only to this step
   run: string
   tool: string
   consequence: string // what the step will do, in the agent's words
-  screenshot: string | null // the screen it decided from, its target marked
+  screenshot: string | null // the screen it decided from, with its target marked
   since: number
   decision: Decision | null
-  on?: string | null // the computer it is on, by name, while several are connected (approvalFor)
+  on?: string | null // its computer's name while several are connected (approvalFor)
 }
 export type Decision = "approve" | "reject"
-// The user is asked every flagged step, or auto review first lets through those it judges not high risk and covered by
-// the user's words (agent/review.py).
+// "ask": the user approves every flagged step. "auto": auto review first passes steps it judges not high risk and
+// covered by the request (agent/review.py).
 export type Approvals = "ask" | "auto"
-// How the user answered a step awaiting approval, as the run's log records it.
+// How a step awaiting approval was answered, as logged.
 export type Outcome = "approved" | "declined" | "took_control"
 
 export type RunSummary = {
   id: string
-  thread: string // the conversation the run belongs to: its first run's id
-  kind: "turn" | "task" // a turn of the main agent, or a task it handed over: each logs on its own
-  session: string // the session it is part of: its first turn's id
-  parent: string | null // a task's: the turn that handed it over
-  goal: string // a turn's user message ("" for one a task's end woke), a task's brief
-  title: string | null // the conversation's name, made from its first message (agent/title.py); null until it is
+  thread: string // the conversation: its first run's id
+  kind: "turn" | "task" // a main-agent turn, or a task it handed over
+  session: string // its session: the first turn's id
+  parent: string | null // for a task, the turn that handed it over
+  goal: string // a turn's user message ("" when a task's end started the turn), or a task's brief
+  title: string | null // the conversation's name (agent/title.py); null until named
   started: number
   actions: number // on the desktop
-  ended: number | null // when it ended; null while it runs, or if it never ended (the runtime stopped under it)
-  failed: boolean // it ended in an error, not a reply or the user's stop
-  project: string | null // the id of the project its conversation is in (Project); null for none
+  ended: number | null // null while it runs, or if it never ended (the runtime stopped mid-run)
+  failed: boolean // ended in an error, not a reply or a stop
+  project: string | null // its conversation's project; null for none
+  starred: boolean // on a first turn: whether its conversation is starred
 }
 
-/** A project of the viewer's, which conversations are listed under; its id stays when it is renamed. */
+/** A project of the viewer's that groups conversations. Its id stays the same when it is renamed. */
 export type Project = {
   id: string
   name: string
   created: number
 }
 
-/** One conversation as the runtime lists it: its runs folded into one (storage.Conversation). */
+/** A conversation as the runtime lists it, with its runs folded into one (storage.Conversation). */
 export type Conversation = {
   id: string // the thread: its first run's id
-  project: string | null // the id of the project it is in (Project); null for none
-  title: string | null // its name, made by the runtime from its first message (agent/title.py); null until then
-  goal: string // its first message, listed until it has a title
-  last: number // when its latest run started: the lists' order
+  project: string | null // null for none
+  starred: boolean // listed under Starred; it stays in its project but leaves Recents
+  title: string | null // null until the runtime names it (agent/title.py)
+  goal: string // its first message, shown until it has a title
+  last: number // when its latest run started; orders the lists
   latest: RunSummary
 }
 
-/** A page of a list, and where the next one continues from: null on the last page. */
+/** A page of a list. `next` is where the next page starts, or null on the last page. */
 export type Page<T> = { items: T[]; next: string | null }
 /** The most the runtime gives in one page. */
 export const MAX_PAGE = 100
@@ -217,6 +237,7 @@ type NoteCode =
   | "takeoverRequested"
   | "goal"
   | "memoryUsed"
+  | "compacting"
 
 /** Why an action was held back; an error without a reason is an execution failure. */
 export type ActionReason =
@@ -235,25 +256,23 @@ export type ActionReason =
   | "tooManyTasks"
   | "noTask"
 
-// Each turn and each task logs on its own (agent/trajectory.py); a session's logs merge into one list of events
-// (lib/logs.ts), where the events of a task's work carry its id (`task`).
+// Each turn and task has its own log (agent/trajectory.py). lib/logs.ts merges a session's; task events carry `task`.
 export type RunEvent = { time: number; task?: string } & (
   | {
       type: "start"
-      v: 7 // only the current log format is served
-      sent?: number // when a message that waited for this run came
+      v: 8 // only the current log format is served
+      sent?: number // when a message that waited for this run arrived
       kind?: "turn" | "task"
       run?: string
       thread?: string
-      session?: string // the session's first turn
-      parent?: string // a task's: the turn that handed it over
-      id?: string // a task's id there
-      agent?: string // a task's agent
-      title?: string // a task's title
-      goal: string // a turn's user message, a task's brief
-      computers?: string[] // the saved computers the message names, by id
-      approvals?: Approvals // how the user chose, when they sent it, to have its steps approved; each confirm says
-      // how it was as that step came up
+      session?: string
+      parent?: string // for a task, the turn that handed it over
+      id?: string // for a task, its id
+      agent?: string
+      title?: string
+      goal: string // a turn's user message, or a task's brief
+      computers?: string[] // saved computers the message names, by id
+      approvals?: Approvals // the mode when sent; each confirm has the mode at its step
     }
   | {
       type: "note"
@@ -263,14 +282,14 @@ export type RunEvent = { time: number; task?: string } & (
         seconds?: number
         count?: number
         tool?: string
-        rules?: { id: string; text: string }[] // memoryUsed: the rules the user taught that a task was given
+        rules?: { id: string; text: string }[] // memoryUsed: the user's rules that a task was given
       }
     }
-  // A message the runtime gave an agent; what it said stays in the runtime, which restores the conversation from it.
+  // A message given to an agent. Its text stays in the runtime, which restores the conversation from it.
   | {
       type: "input"
       agent?: "main"
-      // What the user attached to the message: files of the run, each with the name it was sent under
+      // stored with the run, each with its upload name
       attachments?: { file: string; name: string }[]
     }
   // A message the user sent while the run worked, logged once an agent read it (agent/inbox.py)
@@ -279,27 +298,29 @@ export type RunEvent = { time: number; task?: string } & (
       id: string
       text: string
       sent: number
-      computers?: string[] // the saved computers it names, by id
+      computers?: string[] // saved computers it names, by id
     }
-  // The conversation's name, made from its first message in the background (agent/title.py)
+  // The conversation's name, made in the background (agent/title.py)
   | { type: "title"; text: string; seconds?: number }
-  // The conversation's plan as it stands, whole each time; the highest version is the newest (agent/plan.py)
+  // The whole plan, resent on each change; the highest version is newest (agent/plan.py)
   | { type: "plan"; version: number; steps: PlannedStep[] }
-  // Work the main agent handed over in the background starting or ending (agent/background.py)
+  // A background task starting or ending (agent/background.py)
   | {
       type: "task"
       state: "started" | "ended" | "stopped" | "failed"
-      id: string // the task's id, which the events of its work carry (`task`)
-      agent: string // the agent it was handed to: computer or coding
+      id: string // its events carry this in `task`
+      agent: string // "computer" or "coding"
       brief: string
-      title: string // what the user sees for it: a few words, beside the brief the agent reads
-      record?: string // the task's own log, where its work is
+      title: string // shown while the agent reads the brief
+      record?: string // the task's own log
     }
   | {
       type: "model"
-      agent?: "main" // the main agent's; the computer-use agent's carry no tag
+      agent?: "main" // set only on the main agent's events
       text: string
       tool_calls: { name: string; args: Record<string, unknown> }[]
+      searches?: string[] // queries of the web searches the reply ran ("" for one that only opened a page)
+      sources?: { url: string; title: string }[] // the pages they found, each once (title "" if not given)
     }
   | {
       type: "action"
@@ -311,7 +332,8 @@ export type RunEvent = { time: number; task?: string } & (
       status: "success" | "error"
       result: string
       reason?: ActionReason | null
-      answer?: string // of a question to the main agent: its words alone (tools/plan.py)
+      answer?: string // for a question to the main agent, the answer alone (tools/plan.py)
+      computer?: { id: string; name: string } // the one the main agent created (tools/computers.py)
       screenshot: string | null
     }
   | {
@@ -321,30 +343,30 @@ export type RunEvent = { time: number; task?: string } & (
       args: Record<string, unknown>
       consequence: string
       screenshot: string | null
-      auto_review: boolean // auto review looks at it first, as the user had it then
+      auto_review: boolean // whether auto review checks it first
     }
   | {
-      type: "review" // what auto review made of it, before the user was asked
+      type: "review" // auto review's verdict, given before the user is asked
       id: string
       allow: boolean
       reason?: string
-      error?: string // the review failed or took too long, so the user was asked
+      error?: string // the review failed or timed out, so the user was asked
     }
   | {
       type: "decision" // how it was answered
       id: string
       outcome: Outcome
       note: string // what the user said with a rejection, or auto review's reason
-      by: string // "web" or "cli", or "auto": auto review; empty when the user took the desktop
+      by: string // "web", "cli", or "auto" (auto review); empty when the user took the desktop
     }
   | {
       type: "end"
       stop_reason: StopReason
       summary: string // the main agent's reply
-      usage: Tokens // the whole run's, every agent's
-      cost: Cost | null // null when a model's price is unknown, or a call a stop cut off left its usage unknown
-      agents: AgentUsage[] // the same by agent and model, in the order first used
-      error?: string // why a run that ended in "error" failed: the exception, for the report
+      usage: Tokens // all agents together
+      cost: Cost | null // null when a model's price is unknown, or a stop cut off a call before its usage was known
+      agents: AgentUsage[] // by agent and model, in order of first use
+      error?: string // the exception behind an "error" stop, for the report
       error_code?: ErrorCode // the same, as a code
     }
 )
@@ -356,9 +378,10 @@ export type Tokens = {
   cache_write: number
   output: number
   reasoning: number
+  searches?: number // web searches, billed apart from tokens; absent from older logs
 }
 
-/** The tokens one agent used with one model, and what they cost (null when its price is unknown). */
+/** One agent's tokens with one model; `cost` is null when the price is unknown. */
 export type AgentUsage = {
   agent: string // "main", or a subagent's name in the settings: "computer", "coding"
   model: string
@@ -366,12 +389,13 @@ export type AgentUsage = {
   cost: Cost | null
 }
 
-/** US dollars at list prices, by kind of token: `input` is the input neither read from nor written to the cache. */
+/** US dollars at list prices, by token kind. `input` covers only input neither read from nor written to the cache. */
 export type Cost = {
   input: number
   cached: number
   cache_write: number
   output: number
+  search?: number // the web searches' fee; absent from older logs
 }
 
 type PlannedStep = {
@@ -380,21 +404,22 @@ type PlannedStep = {
   done_when: string
   needs: string[]
   status: "pending" | "in_progress" | "completed"
-  tasks: string[] // the ids of the tasks at work on it
+  tasks: string[] // the ids of the tasks working on it
 }
 export type NoteEvent = Extract<RunEvent, { type: "note" }>
 export type ModelEvent = Extract<RunEvent, { type: "model" }>
 export type ActionEvent = Extract<RunEvent, { type: "action" }>
 export type EndEvent = Extract<RunEvent, { type: "end" }>
 
-// Why a request was turned away (409): the conversation has a run in progress, or a run is using the computer.
-type BusyReason = "desktop" | "conversation"
+// Why a request was turned away: the conversation has a run in progress, a run is using the computer (409), or a
+// computer could not be saved or connected.
+type Reason = "desktop" | "conversation" | ComputerReason
 
 export class ApiError extends Error {
   status: number
-  reason?: BusyReason
+  reason?: Reason
 
-  constructor(status: number, message: string, reason?: BusyReason) {
+  constructor(status: number, message: string, reason?: Reason) {
     super(message)
     this.status = status
     this.reason = reason
@@ -414,7 +439,7 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiError(
       response.status,
       data.error ?? response.statusText,
-      data.reason
+      data.reason || undefined
     )
   }
   return data as T
@@ -425,19 +450,22 @@ const post = <T>(path: string, body: object = {}) =>
 
 export const api = {
   status: () => request<Status>("/api/status"),
-  // A page of the viewer's conversations, most recently active first: a project's (its id), those in none (null), or
-  // every one (left out); `before` is the page before's `next`; up to MAX_PAGE a page.
+  // Most recently active first, up to MAX_PAGE. `project`: an id, null for none, or omitted for all. `starred`: true,
+  // false, or omitted for both. `before`: the previous page's `next`.
   conversations: ({
     project,
+    starred,
     before,
     limit,
   }: {
     project?: string | null
+    starred?: boolean
     before?: string | null
     limit?: number
   } = {}) => {
     const query = new URLSearchParams()
     if (project !== undefined) query.set("project", project ?? "")
+    if (starred !== undefined) query.set("starred", starred ? "1" : "0")
     if (before) query.set("before", before)
     if (limit) query.set("limit", String(limit))
     const search = query.toString()
@@ -445,32 +473,30 @@ export const api = {
       `/api/conversations${search ? `?${search}` : ""}`
     )
   },
-  // A conversation's runs, oldest first, by its id or any of its runs' (an older link).
+  // Oldest first. `thread` may also be any of its runs' ids (from an older link).
   runsOf: (thread: string) =>
     request<RunSummary[]>(`/api/conversations/${thread}/runs`),
   projects: () => request<Project[]>("/api/projects"),
-  // A project by this name: the viewer's own if they have one by it already.
+  // Returns the viewer's existing project if one has this name.
   createProject: (name: string) => post<Project>("/api/projects", { name }),
   renameProject: (project: string, name: string) =>
     request<Project>(`/api/projects/${project}`, {
       method: "PATCH",
       body: JSON.stringify({ name }),
     }),
-  // The project and its conversations: the runtime deletes them, and keeps both if one is in use (409).
+  // Deletes it with its conversations; if one is in use, both stay (409).
   deleteProject: (project: string) =>
     request<{ deleted: string }>(`/api/projects/${project}`, {
       method: "DELETE",
     }),
-  // A page of the conversations whose name or words hold the query (storage.said), most recently active first, one
-  // hit each; `before` is the page before's `next`.
+  // Conversations whose name or text contains the query (storage.said), one hit each, most recently active first.
   search: (query: string, before?: string | null, signal?: AbortSignal) => {
     const params = new URLSearchParams({ q: query })
     if (before) params.set("before", before)
     return request<Page<SearchHit>>(`/api/search?${params}`, { signal })
   },
-  // Starts or continues a conversation: a message sent while its run works steers that run, or with `queue` waits for
-  // it to end. A new conversation begins in `project` when given; a message into a conversation stays in its own.
-  // `computers` are the saved computers it names with an @, by id, whose work goes to them.
+  // A message to a running conversation steers it, or with `queue` waits for its end. `project` applies only to a new
+  // conversation. `computers`: the saved computers named with @, by id, which their work runs on.
   start: ({
     goal,
     choices,
@@ -488,50 +514,54 @@ export const api = {
       ...(queue && { queue: true }),
       ...(project && !thread && { project }),
       ...choices,
-      // Today's date, for the agents, as the user's clock says it.
+      // So the agents know today's date in the user's time zone.
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     }),
-  // Keeps a file the user is about to attach (runtime attachments.py): its id, which `start` then names.
+  // Stores a file before its message is sent (runtime attachments.py); its id goes to `start`.
   upload: (file: Blob, name: string) =>
     request<{ id: string }>(`/api/uploads?name=${encodeURIComponent(name)}`, {
       method: "POST",
       body: file,
       headers: { "Content-Type": file.type },
     }),
-  // Stops the conversation's session in progress: the main agent's turn and every task.
+  // Stops the session: the main agent's turn and every task.
   stop: (thread: string) => post(`/api/conversations/${thread}/stop`),
-  // Takes back a message sent to a run in progress, while none of its agents has read it (409 once one has).
+  // Withdraws a steering message no agent has read yet (409 once one has).
   withdraw: (run: string, message: string) =>
     request<{ withdrawn: boolean }>(`/api/runs/${run}/messages/${message}`, {
       method: "DELETE",
     }),
-  // Erases every run of the conversation, its records and screenshots; nothing brings it back.
+  // Deletes every run with its records and screenshots, for good.
   deleteConversation: (thread: string) =>
     request<{ deleted: string[] }>(`/api/conversations/${thread}`, {
       method: "DELETE",
     }),
-  // Names the conversation as the user wants it listed, over the name the runtime made.
   renameConversation: (thread: string, title: string) =>
     request<{ thread: string; title: string }>(`/api/conversations/${thread}`, {
       method: "PATCH",
       body: JSON.stringify({ title }),
     }),
-  // Moves the conversation into a project (its id), or out of the one it is in (null).
+  // `project`: an id, or null to move it out.
   moveConversation: (thread: string, project: string | null) =>
     request<{ thread: string; project: string | null }>(
       `/api/conversations/${thread}`,
       { method: "PATCH", body: JSON.stringify({ project }) }
     ),
+  starConversation: (thread: string, starred: boolean) =>
+    request<{ thread: string; starred: boolean }>(
+      `/api/conversations/${thread}`,
+      { method: "PATCH", body: JSON.stringify({ starred }) }
+    ),
   control: (desktop: string, owner: Owner) =>
     post<DesktopStatus["control"]>(onDesktop(desktop, "control"), { owner }),
-  // Answers a computer's step awaiting approval; doing it oneself is a takeover (control(desktop, "user")).
+  // Doing the step yourself is a takeover instead (control(desktop, "user")).
   approval: (desktop: string, id: string, decision: Decision, message = "") =>
     post<{ id: string; decision: Decision }>(onDesktop(desktop, "approval"), {
       id,
       decision,
       message,
     }),
-  // How a run in progress answers its next step that needs approval, as the user just chose (lib/choices.ts).
+  // Takes effect from the run's next flagged step.
   setApprovals: (run: string, approvals: Approvals) =>
     post<{ run: string; approvals: Approvals }>(`/api/runs/${run}/approvals`, {
       approvals,
@@ -541,8 +571,12 @@ export const api = {
       type: "offer",
       sdp,
     }),
-  // The user's saved computers; which are connected, the status says.
+  // The status says which are connected.
   computers: () => request<{ items: SavedComputer[] }>("/api/desktops"),
+  // Under an id the runtime makes. Unnamed, a remote computer takes its address; a local one gets a name the
+  // runtime picks.
+  createComputer: (fields: ComputerFields | { kind: "local" }) =>
+    post<SavedComputer>("/api/desktops", fields),
   saveComputer: (id: string, fields: ComputerFields) =>
     request<SavedComputer>(`/api/desktops/${id}`, {
       method: "PUT",
@@ -550,26 +584,27 @@ export const api = {
     }),
   deleteComputer: (id: string) =>
     request<{ deleted: string }>(`/api/desktops/${id}`, { method: "DELETE" }),
-  // Answers once it has signed in, or why not; the status then shows which.
+  // Returns once signed in or with why not (`status`), or fails with the reason it can't start.
   connectComputer: (id: string) =>
-    post<{ connected: string }>(`/api/desktops/${id}/connect`),
+    post<{
+      connected: string
+      status: Pick<DesktopStatus["computer"], "connected" | "detail" | "reason">
+    }>(`/api/desktops/${id}/connect`),
   disconnectComputer: (id: string) =>
     post<{ disconnected: string }>(`/api/desktops/${id}/disconnect`),
 }
 
-/** A conversation a search found: by its name, or by its words, with the snippet around the match (null for a name
- * alone). */
+/** `snippet` is the text around the match, or null for a name match. */
 export type SearchHit = { conversation: Conversation; snippet: string | null }
 
-// The run: a new one, or for a message sent while the conversation's run works, that run and the message's id.
+// A new run, or the conversation's running one with the message's id.
 export type Started = { id: string; thread: string; message?: string }
 
-// How the reason starts when someone took the desktop themselves, then the client they did it from
-// (desktop/routes.py). Any other reason is the agent's own, given when it asked them to take over (request_takeover).
+// Reason prefix, then the client, when someone took the desktop themselves (desktop/routes.py). Any other reason is
+// the agent's own (request_takeover).
 const TAKEN_OVER = "taken over from "
 
-/** A step waiting for the user's approval, or a takeover the agent asked for: on which computer, for whom. id
- * distinguishes consecutive waits. */
+/** A step awaiting approval or a takeover the agent asked for, on one computer. `id` tells consecutive waits apart. */
 export type Waiting =
   | {
       id: string
@@ -588,7 +623,7 @@ export type Waiting =
       reason: string
     }
 
-/** Every computer's wait for the user, in computer order: several tasks may wait at once, each on its own. */
+/** Every computer's wait for the user, in computer order. Several tasks may wait at once, each on its own computer. */
 export function waitingsOf(status: Status | null): Waiting[] {
   const waits: Waiting[] = []
   for (const desktop of status?.desktops ?? []) {
@@ -617,17 +652,16 @@ export function waitingsOf(status: Status | null): Waiting[] {
   return waits
 }
 
-/** The first wait for the user, on any computer; null when none is pending. */
+/** The first wait for the user on any computer, or null. */
 export const waitingOf = (status: Status | null): Waiting | null =>
   waitingsOf(status)[0] ?? null
 
-/** Computer `id`'s name, to say which one a question is about while several are connected; null while one is. */
+/** Computer `id`'s name, to say which one a question is about; null when only one is connected. */
 const named = (status: Status, id: string) =>
   status.desktops.length > 1
     ? (status.desktops.find((each) => each.id === id)?.name ?? null)
     : null
 
-/** The run in progress with this id, or in this conversation; null when there is none. */
 export function runningOf(
   status: Pick<Status, "running"> | null,
   which: { run: string } | { thread: string }
@@ -637,7 +671,7 @@ export function runningOf(
   return status?.running.find(matches) ?? null
 }
 
-/** The session in progress a log belongs to: a task asks, not the turn that gave it. */
+/** The session in progress that a log belongs to. A task asks from its own log, not from the turn that started it. */
 export function sessionOf(
   status: Status | null,
   run: string | undefined
@@ -650,7 +684,6 @@ export function sessionOf(
   )
 }
 
-/** The session in progress that waits for the user first. */
 export const waitingSession = (status: Status | null): Running | null =>
   sessionOf(status, waitingOf(status)?.run)
 
@@ -658,8 +691,7 @@ export const waitingSession = (status: Status | null): Running | null =>
 export const userSince = (desktop: DesktopStatus | null) =>
   desktop?.control.owner === "user" ? desktop.control.since : null
 
-/** The step one of these logs (a session's) waits for the user to approve, and on which computer; null when they wait
- * for none. */
+/** The step one of these logs (a session's) waits for the user to approve, with its computer, or null. */
 export function approvalFor(
   status: Status | null,
   logs: readonly string[]
@@ -673,11 +705,11 @@ export function approvalFor(
 }
 
 export const eventsUrl = (run: string) => `/api/runs/${run}/events`
-/** An upload as it was kept, before its message goes (runtime attachments.py). */
+/** An uploaded file, before its message is sent (runtime attachments.py). */
 export const uploadUrl = (id: string) => `/api/uploads/${id}`
 
-// A screenshot, or with a width, a small copy of it for a thumbnail (server.py): a few kilobytes, not a few hundred.
-// A name another log of the session wrote says which (lib/logs.ts): "<log>/<file>".
+// With a width, a thumbnail of a few KB instead of a few hundred (server.py). Another log's screenshot is named
+// "<log>/<file>" (lib/logs.ts).
 export function screenshotUrl(run: string, name: string, width?: number) {
   const [log, file] = name.includes("/") ? name.split("/", 2) : [run, name]
   return `/api/runs/${log}/files/${file}${width ? `?w=${width}` : ""}`

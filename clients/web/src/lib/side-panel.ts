@@ -1,27 +1,26 @@
-// The panel beside the conversation: the computer's live view and a tab for each attachment opened from the
-// conversation. Held outside React, as drafts are, so an attachment opens from wherever it is shown.
+// The panel beside the conversation: the live view plus a tab per opened attachment. Held outside React, like
+// drafts, so an attachment can be opened from wherever it is shown.
 
 import { useLayoutEffect } from "react"
 
 import type { Markup } from "@/lib/markup"
 import { store } from "@/lib/store"
 
-/** Where an opened attachment comes from: a message's, kept with its run; or a tile in a composer's draft, whose
- * upload may change (a marked-up copy in its place). */
+/** A sent message's file, or a draft's tile, whose upload may be replaced by a marked-up copy. */
 export type Source =
   | { kind: "sent"; run: string; file: string; name: string }
   | { kind: "draft"; draft: string; key: string; name: string }
 
-/** The small copy of a picture the conversation already shows, to stand in for it while the file comes. */
+/** The conversation's small copy, shown while the file loads. */
 export type Thumb = { src: string; width: number; height: number }
 
-/** An opened attachment: its markup while it is being marked up, null while it is only shown. */
+/** `markup` is null while the attachment is only shown. */
 export type FileTab = {
   key: string
   source: Source
   markup: Markup | null
   thumb: Thumb | null
-  writing: boolean // a comment's words typed and not yet kept
+  writing: boolean // a comment is typed, not saved
 }
 
 export const COMPUTER = "computer"
@@ -29,14 +28,13 @@ export const COMPUTER = "computer"
 export type Panel = {
   open: boolean
   tab: string // COMPUTER or a file tab's key
-  desktop: string | null // the computer COMPUTER shows, as chosen from the tabs; null for the one the page picks
-  draft: string | null // the conversation whose tab is selected
+  desktop: string | null // null lets the page pick
+  draft: string | null
   otherTabs: Record<string, string>
-  files: FileTab[] // in the order they were opened, as their tabs are
-  // Asked before what was drawn is thrown away: closing its tab, or leaving its markup.
+  files: FileTab[] // in tab order, as opened
+  // Set while asking before discarding drawings.
   confirm: { key: string; then: "close" | "leave" } | null
-  // The composer tile each message's picture went into, marked up, by the picture's tab: marked up again, it is that
-  // tile, with what was drawn and written on it, not another copy.
+  // Message picture tab → the composer tile of its marked-up copy, which marking it up again reuses.
   copies: Record<string, string>
 }
 
@@ -53,15 +51,14 @@ export const CLOSED: Panel = {
 
 export const keyOf = (source: Source) =>
   source.kind === "sent"
-    ? `sent:${source.run}/${source.file}`
+    ? `sent:${source.run}/${source.file}/${source.name}`
     : `draft:${source.key}`
 
-/** Whether a tab holds anything that would be lost by closing it: a change since its markup began (comments it
- * began with are in the draft already), or a comment's words still being typed. */
+/** A change since markup began (its first comments are already in the draft), or a comment being typed. */
 export const unsaved = (file: FileTab) =>
   (file.markup?.past.length ?? 0) > 0 || file.writing
 
-/** Opened: a tab that is open already is only shown again; a new one goes at the end. */
+/** One already open is shown again; a new one goes at the end. */
 export function opened(
   panel: Panel,
   source: Source,
@@ -74,7 +71,7 @@ export function opened(
   return { ...panel, open: true, tab: key, files }
 }
 
-/** The tab to show once `key` is gone: the one to its right among those `shown`, else its left, else the computer. */
+/** The one to the right among `shown`, else the left, else the computer. */
 function neighbour(panel: Panel, key: string, shown: readonly string[]) {
   if (panel.tab !== key) return panel.tab
   const at = shown.indexOf(key)
@@ -82,7 +79,7 @@ function neighbour(panel: Panel, key: string, shown: readonly string[]) {
   return shown[at + 1] ?? shown[at - 1] ?? COMPUTER
 }
 
-/** Its tab taken away at once, what was drawn on it too. */
+/** Removes a tab and its drawings at once. */
 export function removed(
   panel: Panel,
   key: string,
@@ -96,7 +93,7 @@ export function removed(
   }
 }
 
-/** Its tab closed by the user: asked first when it holds markup. `shown` are the file tabs in view, in order. */
+/** Asks first if it holds markup. `shown`: the file tabs in view, in order. */
 export function closedFile(panel: Panel, key: string, shown: string[]): Panel {
   const file = panel.files.find((each) => each.key === key)
   if (!file) return panel
@@ -104,7 +101,7 @@ export function closedFile(panel: Panel, key: string, shown: string[]): Panel {
   return removed(panel, key, shown)
 }
 
-/** Its markup changed, or begun (an empty one), or left (null). */
+/** Sets a tab's markup: changed, begun (empty), or left (null). */
 export function marked(panel: Panel, key: string, markup: Markup | null) {
   return {
     ...panel,
@@ -114,7 +111,7 @@ export function marked(panel: Panel, key: string, markup: Markup | null) {
   }
 }
 
-/** Leaving its markup: asked first when something is drawn. */
+/** Leaves a tab's markup, asking first if something is drawn. */
 export function left(panel: Panel, key: string): Panel {
   const file = panel.files.find((each) => each.key === key)
   if (!file) return panel
@@ -122,7 +119,7 @@ export function left(panel: Panel, key: string): Panel {
   return marked(panel, key, null)
 }
 
-/** The answer to `confirm`: thrown away, and the tab closed or its markup left; or kept as it was. */
+/** Applies the answer to `confirm`: discard and go on, or keep things as they were. */
 export function answered(panel: Panel, discard: boolean, shown: string[]) {
   const asked = panel.confirm
   if (!asked) return panel
@@ -133,7 +130,7 @@ export function answered(panel: Panel, discard: boolean, shown: string[]) {
     : marked(cleared, asked.key, null)
 }
 
-/** The tabs a conversation shows: its messages' attachments and its own draft's; another's stay, out of sight. */
+/** Its messages' and draft's attachments; other conversations' tabs stay, out of sight. */
 export function shownFiles(
   panel: Panel,
   runs: readonly string[],
@@ -144,14 +141,13 @@ export function shownFiles(
   )
 }
 
-/** The tab in view: the chosen one where it is shown, else the computer. */
 export function shownTab(panel: Panel, shown: FileTab[], draft = panel.draft) {
   const tab =
     draft === null || draft === panel.draft ? panel.tab : panel.otherTabs[draft]
   return shown.some((each) => each.key === tab) ? tab : COMPUTER
 }
 
-/** Keep the selected tab with its conversation, just as its files and draft stay there. */
+/** The selected tab stays with its conversation, like its files and draft. */
 export function switched(panel: Panel, draft: string): Panel {
   if (panel.draft === draft) return panel
   const otherTabs = { ...panel.otherTabs }
@@ -179,8 +175,7 @@ export const openFile = (source: Source, thumb?: Thumb) =>
 export const setPanelOpen = (open: boolean) =>
   change((each) => ({ ...each, open }))
 export const selectTab = (tab: string) => change((each) => ({ ...each, tab }))
-/** The computer's tab, with the panel open: where a desktop is taken over and its steps approved; of `desktop` when
- * one is named, as a tab click or a wait on that computer names it. */
+/** Shows `desktop` when named, as a tab click or a wait on that computer does. */
 export const showComputer = (draft?: string, desktop?: string) =>
   change((each) => {
     const shown = desktop === undefined ? each : { ...each, desktop }
@@ -197,7 +192,7 @@ export const closeFile = (key: string, shown: string[]) =>
 export const setMarkup = (key: string, markup: Markup | null) =>
   change((each) => marked(each, key, markup))
 export const leaveMarkup = (key: string) => change((each) => left(each, key))
-/** A tile's tab once its file is another (its marked-up copy): named as the tile now is, as its download is. */
+/** Once the file is replaced by its marked-up copy, to match the tile and its download. */
 export const renameTab = (key: string, name: string) =>
   change((each) => ({
     ...each,
@@ -221,7 +216,7 @@ export function setWriting(key: string, writing: boolean) {
 export const answer = (discard: boolean, shown: string[]) =>
   change((each) => answered(each, discard, shown))
 
-/** The tab of a tile among `keys` that holds marks not yet put on it (完成), for a message about to go with them. */
+/** A tile among `keys` with marks not yet applied (完成), checked before sending. */
 export function markedTile(keys: readonly string[]): string | null {
   const file = panel
     .get()
@@ -234,7 +229,7 @@ export function markedTile(keys: readonly string[]): string | null {
   return file?.key ?? null
 }
 
-/** Tabs taken away together: the chosen one gives way to its nearest neighbour among those `shown` that stay. */
+/** If the selected one goes, its nearest remaining neighbour in `shown` replaces it. */
 export function forgotten(
   panel: Panel,
   gone: ReadonlySet<string>,
@@ -251,16 +246,14 @@ export function forgotten(
   )
 }
 
-// The file tabs the page shows now, in order (SidePanel keeps it): where a tab taken away from under it, as its tile is
-// sent or removed from the composer, finds its neighbour. Not other conversations' tabs, which are out of sight.
+// The file tabs in view, in order (kept by SidePanel), for finding a neighbour when a tile is sent or removed.
 let inView: readonly string[] = []
 export const showing = (keys: readonly string[]) => {
   inView = keys
 }
 
-/** Tiles taken off a draft or sent with its message: their tabs go, without asking (the user acted on the file).
- * Sent, so do the tabs of the messages' pictures they were marked-up copies of; and sent from under the tab in view,
- * the panel closes, back to the conversation rather than on to another tab. */
+/** Closes the tabs of tiles removed or sent, without asking, since the user acted. When sent, the tabs of the pictures
+ * they were copies of go too, and sending from the tab in view closes the panel rather than moving to another tab. */
 export function tilesGone(
   panel: Panel,
   tiles: ReadonlySet<string>,

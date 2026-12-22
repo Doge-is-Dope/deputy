@@ -1,4 +1,12 @@
-import { Fragment, useContext, useEffect, useRef, useState } from "react"
+import {
+  Fragment,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react"
 import { cn } from "cn"
 
 import { Button } from "@/components/ui/button"
@@ -30,8 +38,9 @@ import {
 import { useT } from "@/lib/i18n"
 import type { Remembered } from "@/lib/memory"
 import { reducedMotion } from "@/lib/motion"
-import { cut, FADE_MS, Pace, STEP_MS } from "@/lib/reveal"
+import { cut, FADE_MS, kept, Pace, STEP_MS } from "@/lib/reveal"
 import {
+  ChevronDownIcon,
   EllipsisIcon,
   InfoIcon,
   MemoryIcon,
@@ -44,14 +53,12 @@ import { Markdown } from "@/components/markdown/markdown"
 import { ComputerIcon } from "@/components/computer-icon"
 import { ComputerNames, findNames, pieces } from "@/lib/mentions"
 
-// A message's actions show while the pointer is over it, the keyboard is in it or its menu is open, as a sidebar
-// row's menu button does. Where nothing can hover (a touch screen) they stay. Their tooltips open below them, off the
-// message, unless there is no room there.
+// Shown on hover, focus or an open menu, and always on touch screens. Tooltips open below, away from the message.
 const ON_HOVER =
   "transition-opacity duration-150 motion-reduce:transition-none [@media(hover:hover)]:opacity-0 group-hover/message:opacity-100 group-has-[:focus-visible]/message:opacity-100 group-has-[[data-popup-open]]/message:opacity-100"
 
-/** A message's words, each computer it names marked by the computer's icon: those it was sent naming, by id, when
- * known (a name in the words may also start a longer one's); else each saved one written after an @. */
+/** Marks each mentioned computer by its icon. Known ids match only those computers (a name may start a longer one);
+ * otherwise any saved one after an @ does. */
 function Mentioned({ text, ids }: { text: string; ids?: string[] }) {
   const saved = useContext(ComputerNames)
   const computers = ids ? saved.filter((each) => ids.includes(each.id)) : saved
@@ -63,7 +70,7 @@ function Mentioned({ text, ids }: { text: string; ids?: string[] }) {
     const id = computers.find((each) => each.name === piece.name)?.id
     if (id === undefined) return piece.text
     return (
-      // The computer's icon stands for the @, which stays for a copy of the words and for a screen reader.
+      // The @ stays in the text for copying and screen readers.
       <span
         key={index}
         className="inline-flex items-baseline gap-1.5 font-medium"
@@ -85,11 +92,11 @@ export function UserMessage({
   computers,
 }: {
   text: string
-  time?: number // when it was sent; not yet known for one still waiting to be read
+  time?: number // unknown while it still waits to be read
   sentHere?: boolean
-  run?: string // whose files `attachments` are
+  run?: string // the run `attachments` belong to
   attachments?: Shown[]
-  computers?: string[] // the saved computers it was sent naming, by id; unknown until its log has it
+  computers?: string[] // ids of mentioned computers; unknown until the log has them
 }) {
   return (
     <div
@@ -103,11 +110,13 @@ export function UserMessage({
       )}
       <div
         data-send-bubble={sentHere || undefined}
-        className="max-w-[85%] rounded-3xl bg-bubble px-4 py-2.5 text-sm leading-6 whitespace-pre-wrap data-sending:pointer-events-none data-sending:relative data-sending:z-10"
+        className="max-w-[85%] rounded-3xl bg-bubble px-4 py-2.5 text-sm leading-6 whitespace-pre-wrap data-sending:pointer-events-none data-sending:relative data-sending:z-10 data-sending:bg-transparent"
       >
-        <Mentioned text={text} ids={computers} />
+        <Folded>
+          <Mentioned text={text} ids={computers} />
+        </Folded>
       </div>
-      {/* Mirrors a reply's row, as the message sits on the other side: the buttons keep to the edge. */}
+      {/* Mirrors a reply's action row, since the message sits on the other side. */}
       <MessageActions
         text={text}
         time={time}
@@ -117,15 +126,59 @@ export function UserMessage({
   )
 }
 
-/** What a run's last reply's details menu tells: what the whole run used, how long it took, and the rules it cited. */
+/** A long message shows its first lines, fading out, until the user opens it. */
+function Folded({ children }: { children: ReactNode }) {
+  const t = useT()
+  const ref = useRef<HTMLDivElement>(null)
+  const [long, setLong] = useState(false)
+  const [open, setOpen] = useState(false)
+  // Measured again whenever its box changes, such as once the message is laid out or the page is resized.
+  useLayoutEffect(() => {
+    const shown = ref.current
+    if (!shown || open) return
+    const measure = () => setLong(shown.scrollHeight > shown.clientHeight)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(shown)
+    return () => observer.disconnect()
+  }, [children, open])
+  return (
+    <>
+      <div
+        ref={ref}
+        className={cn(
+          !open && "max-h-72 overflow-hidden",
+          !open && long && "mask-b-from-50%"
+        )}
+      >
+        {children}
+      </div>
+      {long && (
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+          className="mt-1 flex items-center gap-1 text-muted-foreground transition-colors hover:text-foreground"
+        >
+          {open ? t.run.showLess : t.run.showMore}
+          <ChevronDownIcon
+            className={cn("size-4 transition-transform", open && "rotate-180")}
+          />
+        </button>
+      )}
+    </>
+  )
+}
+
+/** The details menu on a run's last reply. */
 type About = {
   cost: Cost | null
   agents: (AgentUsage & { name: string })[]
   took?: number // seconds, from the user's message to the end of the run
-  cited: Remembered[] // the rules its tasks were handed over with (citedMemories)
+  cited: Remembered[] // the rules handed to its tasks (citedMemories)
 }
 
-/** The row under a message: its buttons and when it was said. It appears on hover; the latest reply's buttons stay. */
+/** Buttons and time under a message. They appear on hover, but the latest reply's buttons stay. */
 function MessageActions({
   text,
   time,
@@ -147,7 +200,7 @@ function MessageActions({
       )}
     >
       {text && (
-        // Fading in together once the reply's words are all there, rather than popping up under them.
+        // Fades in once the reply's text is complete, instead of popping up under it.
         <span
           className={cn(
             "flex flex-wrap items-center gap-x-1.5 gap-y-2 transition-opacity duration-250 motion-reduce:transition-none in-data-settled:starting:opacity-0",
@@ -167,11 +220,11 @@ function MessageActions({
   )
 }
 
-/** Run duration and cost; each agent's tokens and cost, and the rules the run cited, each in a dialog of its own. */
+/** The run's duration and cost. Each agent's tokens and cost, and the rules it cited, open in their own dialogs. */
 function ReplyMore({ about }: { about: About }) {
   const t = useT()
   const words = t.run.about
-  // The dialog the menu opened: kept outside it, as the menu closes once one opens.
+  // Outside the menu, since the menu closes when a dialog opens.
   const [opened, setOpened] = useState<"details" | "cited" | null>(null)
   const close = (open: boolean) => !open && setOpened(null)
   const lines: [string, string][] = []
@@ -250,14 +303,12 @@ function ReplyMore({ about }: { about: About }) {
   )
 }
 
-// A row of the usage dialog, or an agent's group of them: on the dialog's columns, its highlight 8px from the dialog's
-// sides and rounded 12, as the close button is, so both are concentric with the dialog's corners; the words stay put.
+// A usage dialog row or agent group. Its highlight is 8px in with a 12px radius, like the close button, so both are
+// concentric with the dialog's corners.
 const ROW = "col-span-full -mx-2 grid grid-cols-subgrid rounded-lg px-2"
 
-/** Each agent by name and the model it used (the main agent's first, then those it handed work to), by kind of token as
- * each is priced: the input read from and written to the cache apart from the rest, kinds not used left out. With more
- * than one, the total comes first, as the menu shows it, and a line parts each from the next. Under the pointer, a
- * kind's row is highlighted, and the agent's whole group from its own row, as its cost is theirs together. */
+/** Each agent's model and tokens split by price (cache reads and writes apart, unused kinds left out), main agent
+ * first. Hovering an agent's row highlights its whole group, since its cost covers all of them. */
 function UsageDialog({
   cost,
   agents,
@@ -282,6 +333,7 @@ function UsageDialog({
       [words.cached, usage.cached, spent?.cached],
       [words.cacheWrite, usage.cache_write, spent?.cache_write],
       [words.output, usage.output, spent?.output],
+      [words.searches, usage.searches ?? 0, spent?.search],
     ]
     return {
       agent: each.agent,
@@ -294,8 +346,7 @@ function UsageDialog({
   const several = groups.length > 1
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      {/* The last row's highlight 8px from the bottom as from the sides, its words 14px from it as the title's are from
-          the top. */}
+      {/* The last row's highlight is 8px from the bottom, and its text 14px, matching the sides and the title. */}
       <DialogContent className="flex max-h-[min(36rem,calc(100dvh-2rem))] flex-col pt-2.5 pb-2 sm:max-w-md">
         <DialogTitle className="flex h-8 items-center pr-8">
           {words.details}
@@ -361,30 +412,36 @@ function UsageDialog({
   )
 }
 
-/** Pace incoming characters with lib/reveal.ts. Keep streaming markup until the final
- * character finishes fading; show static, replaced or reduced-motion text in full. */
-function useRevealed(text: string, writing: boolean): [string, boolean] {
+/** Paces incoming characters (lib/reveal.ts), keeping streaming markup until the last one fades in. Text being
+ * written, or written here before any of it showed (`reveal`), comes from its start. */
+function useRevealed(
+  text: string,
+  writing: boolean,
+  reveal: boolean
+): [string, boolean] {
   const [moving] = useState(() => !reducedMotion())
-  const [shown, setShown] = useState(writing && moving ? "" : text)
-  // The text whose last character has faded in.
-  const [faded, setFaded] = useState(writing ? null : text)
-  // The pace, and the text it paced so far.
+  const [start] = useState((writing || reveal) && moving ? 0 : text.length)
+  const [shown, setShown] = useState(text.slice(0, start))
+  const [faded, setFaded] = useState(writing || reveal ? null : text)
   const pacing = useRef<{ pace: Pace; text: string } | null>(null)
-  if (!text.startsWith(shown) || (!moving && shown !== text)) {
+  if (!moving && shown !== text) {
     setShown(text)
     setFaded(text)
   }
   useEffect(() => {
     if (!moving) return
     const was = pacing.current
+    // Text that changed under what was shown (a citation among written words) goes on from as much as was left.
     const pacer =
       was && text.startsWith(was.text.slice(0, was.pace.shown))
         ? was
-        : { pace: new Pace(text.length), text }
+        : {
+            pace: new Pace(was ? kept(was.text, was.pace.shown, text) : start),
+            text,
+          }
     pacer.text = text
     pacing.current = pacer
-    // A step now, as more has come, and one every STEP_MS while there is more to show; what it lets in is shown at
-    // the next frame.
+    // Step now, since more text came, then every STEP_MS while there is more.
     let frame = 0
     let timer = 0
     const step = () => {
@@ -401,7 +458,7 @@ function useRevealed(text: string, writing: boolean): [string, boolean] {
       clearTimeout(timer)
       cancelAnimationFrame(frame)
     }
-  }, [text, moving, writing])
+  }, [text, moving, writing, start])
   const done = !writing && shown === text
   useEffect(() => {
     if (!done || faded === text) return
@@ -411,15 +468,15 @@ function useRevealed(text: string, writing: boolean): [string, boolean] {
   return [shown, !done || faded !== text]
 }
 
-/** Render replies in place. Reuse streamed replies without a second entrance animation. Words said on the way, seen
- * being written, are drawn here too, under the same key as while they were written, so the reveal goes on (as a reply's
- * does once logged) and the row keeps its height: no actions under them, as none under words still being written. */
+/** A reply, or commentary seen while written. The streamed key is kept, so the reveal continues without a second
+ * entrance and the row keeps its height. */
 export function Reply({
   text,
   time,
   about,
   pinned = false,
   writing = false,
+  reveal = false,
   rise = true,
   actions = true,
 }: {
@@ -428,10 +485,11 @@ export function Reply({
   about?: About
   pinned?: boolean // the conversation's last reply, whose buttons stay
   writing?: boolean
+  reveal?: boolean // written here before its words showed, as when the log came with them: they come in as written
   rise?: boolean
-  actions?: boolean // a reply's copy button, time and details; not under commentary
+  actions?: boolean // copy button, time and details; not under commentary
 }) {
-  const [shown, coming] = useRevealed(text, writing)
+  const [shown, coming] = useRevealed(text, writing, reveal)
   const streaming = writing || shown !== text
   return (
     <div
@@ -445,7 +503,7 @@ export function Reply({
           time={time}
           about={about}
           pinned={pinned}
-          // The button's background overhangs the text, so its icon sits closer to the text's edge.
+          // The button's background overhangs the text, so its icon sits near the text's edge.
           className="-ms-1.5"
         />
       )}
@@ -453,21 +511,21 @@ export function Reply({
   )
 }
 
-/** The main agent thinking: three lights and a word, in a row that folds open and shut (as a plan's steps do) and is
- * there the whole run, folded or not. Its gap from the row above is its own, inside the fold, so folded it takes no
- * room at all. It opens and shuts as what arrives does, easing out. Shutting, it fades where it is, the fold
- * closing from below, so its word never slides up. Words written in its place (`replaced`) take it at once: their first
- * line is where its word was, so it goes in that frame and they fade in there, rather than the two crossing. */
+/** The thinking indicator, in a row that folds and stays mounted for the whole run. Shutting, it fades in place while
+ * the fold closes from below, so the word never slides up. Text written in its place (`replaced`) replaces it at once,
+ * so the two don't cross. */
 export function ThinkingRow({
   shown,
   replaced = false,
+  compacting = false,
 }: {
   shown: boolean
   replaced?: boolean
+  compacting?: boolean
 }) {
   const t = useT()
   const swapped = !shown && replaced
-  // Folding: overlay scrollbars flash at every resize (index.css), so they hide while it moves.
+  // Overlay scrollbars flash on every resize, so they hide while the row folds (index.css).
   const [moving, setMoving] = useState(false)
   const [was, setWas] = useState(shown)
   if (shown !== was) {
@@ -485,7 +543,7 @@ export function ThinkingRow({
       }}
       className="group/thinking -mt-6 grid grid-rows-[1fr] transition-[grid-template-rows,opacity,filter] duration-300 ease-(--ease-out) data-gone:grid-rows-[0fr] data-gone:opacity-0 data-gone:blur-[2px] data-swapped:transition-none motion-reduce:transition-none in-data-settled:starting:grid-rows-[0fr] in-data-settled:starting:opacity-0 in-data-settled:starting:blur-[2px]"
     >
-      {/* Empty once shut, so its endless animations don't draw every frame of the reply below. */}
+      {/* Empty once shut, so its endless animations don't draw every frame. */}
       <div className="min-h-0 overflow-hidden">
         {(shown || moving) && (
           <div className="flex items-center gap-2 pt-6 text-sm leading-6 text-muted-foreground">
@@ -494,7 +552,9 @@ export function ThinkingRow({
               <span />
               <span />
             </span>
-            <span className="shimmer">{t.run.thinking}</span>
+            <span className="shimmer">
+              {compacting ? t.run.compacting : t.run.thinking}
+            </span>
           </div>
         )}
       </div>
@@ -502,12 +562,12 @@ export function ThinkingRow({
   )
 }
 
-/** What the main agent said on the way, where it said it: its words, without a reply's actions. */
+/** What the main agent said along the way, in place, without a reply's actions. */
 export function Commentary({ text }: { text: string }) {
   return <Markdown text={text} className="arrive text-sm leading-6" />
 }
 
-/** When a message came, as time ago, kept current; the date and the time in full in its tooltip. */
+/** A live relative time, with the full date and time in its tooltip. */
 function TimeAgo({ time }: { time: number }) {
   const now = useNow(true, 30_000)
   return (

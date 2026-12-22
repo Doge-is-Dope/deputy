@@ -2,7 +2,7 @@
 // shape (Messages), so one missing a word fails to compile.
 
 import attachmentLimits from "@/lib/attachment-limits.json"
-import type { ErrorCode, ModelUnavailable } from "@/lib/api"
+import type { ComputerReason, ErrorCode, ModelUnavailable } from "@/lib/api"
 import type { Effort } from "@/lib/efforts"
 
 // Which way a scroll goes, as the phrase puts it.
@@ -67,8 +67,11 @@ export const zhHant = {
     // Its button, and the memory notice's (memory/notices.tsx).
     restore: "還原",
     // The sidebar's sections.
+    starred: "Starred",
+    star: "加上星號",
+    unstar: "移除星號",
     projects: "Projects",
-    recents: "Recents",
+    recents: "Tasks",
     newProject: "新增 Project",
     newInProject: "在這個 Project 新增對話",
     noChats: "尚無對話",
@@ -160,6 +163,8 @@ export const zhHant = {
     // Photos and files added to the message being written, which upload at once.
     attachments: {
       add: "加入照片或檔案",
+      // The file long pasted text becomes.
+      pasted: "貼上的文字.txt",
       remove: (name: string) => `移除 ${name}`,
       uploading: "上傳中",
       retry: "重新上傳",
@@ -262,6 +267,10 @@ export const zhHant = {
   // What the runtime notes in a run's log (in English, for the log), as the conversation tells it.
   notes: {
     userControl: "你接管了桌面，agent 暫停中。",
+    searched: "搜尋了網路",
+    moreSources: (count: number) => `另外 ${count} 個`,
+    // The main agent made the user a Linux computer; the runtime named it.
+    computerCreated: (name: string) => `已建立電腦「${name}」`,
     // A duration as formatDuration writes it: "1 分 15 秒".
     controlReturned: (duration: string) =>
       `控制權已交還（你操作了 ${duration}），agent 重新看畫面後繼續。`,
@@ -330,6 +339,11 @@ export const zhHant = {
     },
     // The main agent working out what to say.
     thinking: "思考中",
+    searching: "正在搜尋網路",
+    compacting: "正在整理先前的對話",
+    // Under a long message of the user's, folded to its first lines.
+    showMore: "顯示更多",
+    showLess: "顯示較少",
     plan: "計畫", // the steps the main agent listed for the work
     busy: {
       model: "思考下一步",
@@ -365,6 +379,7 @@ export const zhHant = {
       cached: "快取讀取",
       cacheWrite: "快取寫入",
       output: "輸出",
+      searches: "網路搜尋",
     },
     // A step the agent asks the user to approve before it is sent: the card, its choices and how it was answered.
     confirm: {
@@ -509,41 +524,64 @@ export const zhHant = {
     // The 電腦 page: the computers the user saved, each connected or not, and how each is reached.
     computer: {
       loadFailed: "無法載入電腦。",
-      saveFailed: "無法儲存電腦",
       deleteFailed: "無法刪除電腦",
+      // Before why a Linux computer could not be made, or one could not start.
+      cantCreate: "無法建立：",
+      cantConnect: "無法連線：",
       busy: "有任務正在使用這台電腦",
       disconnectFailed: "無法中斷連線",
       deleteAsk: (name: string) => `要刪除「${name}」嗎？`,
-      // Whether it is connected, and whether it has a saved password or Windows Tools URL.
+      // Whether it is connected, and whether it has a saved password or Windows Tools code.
       deleteDetail: (connected: boolean, secrets: boolean) =>
-        `${connected ? "會先中斷它的連線。" : ""}${secrets ? "它存的密碼和 Windows Tools 網址也會一起刪除，" : ""}無法復原。`,
+        `${connected ? "會先中斷它的連線。" : ""}${secrets ? "它存的密碼和 Windows Tools 連線碼也會一起刪除，" : ""}無法復原。`,
+      // A computer this runtime made: its files go with it.
+      deleteLocal: "這台電腦和裡面的檔案都會永久刪除。",
       add: "新增電腦",
-      edit: "編輯電腦",
       addAction: "新增",
+      // The add menu's two ways: make one here, or reach one already running.
+      createLinux: "建立 Linux 電腦",
+      connectWindows: "連線 Windows 電腦…",
+      systems: { windows: "Windows", linux: "Linux" },
       // Folds away what most computers do without: a Windows domain.
       advanced: "進階",
       empty: "還沒有電腦",
-      emptyHint: "新增一台 Windows 電腦，agent 就能在上面做事。",
+      emptyHint: "新增一台電腦，agent 就能在上面做事。",
       other: "其他連線",
-      failed: "連不上",
+      failed: "無法連線",
       name: "名稱",
-      kinds: { rdp: "遠端桌面", x11: "X 顯示器" },
+      optional: "（選填）",
+      namePlaceholder: "例如 辦公室電腦",
       address: "位址",
-      addressHint: {
-        rdp: "主機名稱或 IP，可加 :連接埠",
-        x11: "顯示器，例如 :99",
-      },
-      username: "使用者名稱",
+      addressPlaceholder: "例如 192.168.1.20",
+      username: "帳號",
       domain: "網域",
       password: "密碼",
-      // Under the password: where it is kept (storage/desktops.py seals it with CU_SECRET_KEY).
-      passwordHint: "加密後存在 runtime，之後不會再顯示。",
-      tools: "工具",
-      toolsUrl: "Windows Tools 網址",
-      optional: "選填",
-      keepSaved: "已儲存，留空不變",
+      toolsUrl: "Windows Tools 連線碼",
+      toolsPlaceholder: "https://…:8767/…",
+      // Before the reason a save was refused: what could not be saved.
+      cantSave: {
+        password: "無法儲存密碼：",
+        tools: "無法儲存連線碼：",
+        computer: "無法儲存：",
+      },
+      notToolsCode: "格式不對，應為 https://…@主機:8767/…",
+      // Why a computer can't connect, or can't be saved or started (lib/api.ts ComputerReason).
+      reasons: {
+        unreachable: "連不到這台電腦",
+        sign_in_refused: "帳號或密碼錯誤",
+        certificate_changed: "這台電腦的憑證變了",
+        no_secret_key: "尚未設定加密金鑰 CU_SECRET_KEY",
+        no_password: "尚未儲存密碼",
+        name_taken: "已有同名的電腦",
+        launcher_off: "此主機未啟用",
+        user_limit: "已達上限（2 台）", // the runtime's MAX_LOCAL (desktops.py)
+        host_full: "主機已滿",
+        start_failed: "無法啟動",
+      } satisfies Record<ComputerReason, string>,
       connect: "連線",
       disconnect: "中斷連線",
+      shutDown: "關機",
+      rename: "重新命名",
       more: (name: string) => `${name} 的選項`,
     },
     windows: "Windows",

@@ -50,7 +50,7 @@ import {
   Thumbnail,
 } from "@/components/conversation/steps"
 
-// Each agent the main agent hands work to, in its own icon, by its name (agent/subagent.py).
+// Keyed by the agent's name (agent/subagent.py).
 const AGENT_ICONS: Record<string, ComponentType<SVGProps<SVGSVGElement>>> = {
   computer: MonitorIcon,
   coding: CodeIcon,
@@ -58,8 +58,7 @@ const AGENT_ICONS: Record<string, ComponentType<SVGProps<SVGSVGElement>>> = {
 
 const REPORT = "arrive-line space-y-1.5 pt-1 text-sm leading-6"
 
-/** Collapsible delegated work with steps and results. Duration excludes user waits;
- * steps stay folded until the user opens them. */
+/** Delegated work, folded until opened. Duration excludes user waits. */
 export function TaskGroup({
   task,
   run,
@@ -78,28 +77,27 @@ export function TaskGroup({
   run: string
   active: boolean // the run is in progress
   last: number | null // the run's last event, for a task that never ended
-  approving: string | null // the step under way waits for the user's approval: what it will do
-  takingOver: boolean // it asked the user to take the desktop over, which the composer asks
-  userSince: number | null // the user has had the desktop it uses since then, by the runtime's status
-  disconnected: boolean // it waits for the desktop to reconnect
-  full: boolean // opened by the user: every step with its screen; folded until then, while it works too
+  approving: string | null // what the step waiting for approval will do
+  takingOver: boolean // the composer shows its request to take over the desktop
+  userSince: number | null // when the user took the desktop, per the status
+  disconnected: boolean
+  full: boolean // opened to show every step with its screen; folded until then, even while working
   onFull: (full: boolean) => void
-  onOpenShot: (name: string) => void
+  onOpenShot: (step: string) => void
   onOpenLive: () => void
 }) {
   const t = useT()
   const running = task.outcome === "running" && active
-  // The user's turns at the desktop in the task under way.
   const controls = task.entries.filter((entry) => entry.kind === "control")
-  // The desktop is the user's: since when, by the status, which knows at once (`took`); or by the log (`logged`).
+  // Whether the user has the desktop, per the status, which knows at once (`took`), or per the log (`logged`).
   const logged = awaitingDesktop(task)
   const { took, worked: elapsed } = useTaskClock(task, userSince, running, last)
   const doingLabel = useDoingNow(task)
   const paused = running && (took !== null || logged)
-  // Waiting for the user (a step to approve, the desktop to take or hand back) or for the desktop: not moving.
+  // Not moving while it waits for the user or the desktop.
   const moving =
     running && !paused && !takingOver && !disconnected && approving === null
-  // What it waits for, which its line says in place of what it does.
+  // Shown on its line in place of what it does.
   const held =
     !running || moving
       ? null
@@ -123,8 +121,7 @@ export function TaskGroup({
   const underWay = running ? stepUnderWay(task) : null
   const ended = !active
   const doing = moving ? doingLabel : t.run.work.working
-  // What an agent's line says after its title: what it does or waits for, while folded (opened, its steps say it);
-  // once it ended, nothing, unless it fell short.
+  // After the title: while folded, what it does or waits for; once ended, nothing unless it failed or was stopped.
   const now = full
     ? ""
     : running
@@ -135,12 +132,12 @@ export function TaskGroup({
           ? t.run.work.stopped
           : ""
   const parts = phasesOf(task.entries)
-  // The part under way, open while it is; the others say only what they did, till the user opens one.
+  // The phase in progress stays open while it runs; the others show a summary until opened.
   const current = running
     ? parts.findLast((part) => part.kind === "phase")
     : undefined
 
-  // The desktop gone, while it comes back: in words, with the passing dots the live view has for it.
+  // The same animated dots as the live view.
   const reconnecting = (
     <>
       {t.run.work.reconnecting}
@@ -155,13 +152,13 @@ export function TaskGroup({
   const line = (entry: TaskEntry) => {
     switch (entry.kind) {
       case "step": {
-        // Under way, unless the user has the desktop: whatever it was about to do waits for them.
+        // In progress unless the user has the desktop; then what it was about to do waits for them.
         const under = entry.step === underWay && !paused
         const { tool, args } = stepTool(entry.step)
-        // Its request to take the desktop over, which the user hasn't answered yet: said as a step to approve is.
+        // An unanswered takeover request, shown like a step awaiting approval.
         const asking =
           takingOver && entry.step === underWay && tool === "request_takeover"
-        // Waiting for approval, it is the composer's to ask, right under it: once answered, it is a step as any other.
+        // Hidden while the composer asks about it, just below.
         if (under && approving) return null
         if (isPlanLine(entry.step))
           return <PlanLine key={entry.key} step={entry.step} waiting={under} />
@@ -189,8 +186,7 @@ export function TaskGroup({
       case "control":
         return turnLine(entry.key, entry.seconds)
       case "offline": {
-        // While the desktop reconnects, and once it is back, how long it was gone, in its place as the user's turn is;
-        // or, the agent having given up on it, that it did not come back in time.
+        // Reconnecting while the desktop is gone, then how long it was gone, or that it didn't come back in time.
         const { key, seconds, gaveUp } = entry
         const back = seconds !== null
         const time = back ? formatDuration(seconds) : ""
@@ -213,9 +209,8 @@ export function TaskGroup({
     }
   }
 
-  // The user's turn at the desktop: while they have it, and once it is back, how long they had it, in its place.
-  // Asked for and not taken yet, it is the request's to say. While the desktop can't be reached, that is what the line
-  // says, as the summary does: nobody is in control of a desktop that is gone, and the line swaps back once it is not.
+  // The user's turn at the desktop: paused while they have it, then how long they had it. A pending takeover request
+  // covers it; while the desktop is gone it says so, since nobody controls it.
   const turnLine = (key: string, seconds: number | null) => {
     if (seconds === null && running && takingOver) return null
     const back = seconds !== null
@@ -242,8 +237,7 @@ export function TaskGroup({
       </PlainLine>
     )
   }
-  // One list, so the line the status opens is the one the log has next, under the same key (thread.ts): in the last
-  // part, where the log would have it.
+  // A turn line from the status uses the key and place the log will give it (thread.ts), so it stays the same line.
   const opened =
     paused && !logged ? turnLine(`control-${controls.length}`, null) : null
   const lines = parts.map((part, index) =>
@@ -286,8 +280,8 @@ export function TaskGroup({
               >
                 {task.title}
               </TraceTitle>
-              {/* What it does now, or what came of it, its words swapping in place; then for how long. */}
-              {/* Its own space before it, in place of the line's gap, so the box closes up once nothing is left. */}
+              {/* What it is doing now, or how it ended, swapping in place. Then the duration. */}
+              {/* Its own leading space, not the line's gap, so the box closes up when empty. */}
               <span className="-ml-2 min-w-0 truncate text-muted-foreground">
                 <SwapText
                   text={now && `\u2002${now}`}
@@ -310,8 +304,7 @@ export function TaskGroup({
         </div>
         <TraceCollapsibleContent className="space-y-0.5">
           {lines}
-          {/* What the agent reported, in markdown as a reply is, without a mark: it is what an agent said, not a
-              step. */}
+          {/* The agent's report, without an icon: it is what the agent said, not a step. */}
           {!running && task.outcome === "done" && task.result && (
             <Markdown text={task.result} className={REPORT} />
           )}
@@ -321,11 +314,10 @@ export function TaskGroup({
   )
 }
 
-// Old words are dropped once their 150ms leave (index.css swap-text) has run.
+// Old text is removed once its 150ms exit (index.css swap-text) has run.
 const SWAP_MS = 200
 
-/** Words that change in place: the old ones leave upward as the new come up from below, the box easing to the new
- * width (index.css swap-text). The page's first words are simply there. */
+/** Old text leaves upward as new text rises, and the box eases to the new width (index.css swap-text). */
 function SwapText({ text, className }: { text: string; className?: string }) {
   type Line = { key: number; text: string; leaving: boolean }
   const [lines, setLines] = useState<Line[]>(() => [
@@ -346,17 +338,15 @@ function SwapText({ text, className }: { text: string; className?: string }) {
     )
     return () => window.clearTimeout(timer)
   }, [leaving, current.key])
-  // The box eases from the old words' width to the new ones', measured off-screen as they change and as the line
-  // comes into view: words measured while hidden (in a folded group) measure nothing, and the box is then left to fit
-  // them.
+  // Measured off-screen on change or when the line comes into view. Hidden text (in a folded group) has no width, so
+  // the box is left to fit it.
   const sizer = useRef<HTMLSpanElement>(null)
   const [width, setWidth] = useState<number | null>(null)
   useLayoutEffect(() => {
     const words = sizer.current
     if (!words) return
     const measure = () => {
-      // Rounded up: a width cut short by a fraction of a pixel would end the words in an ellipsis. No words measure
-      // nothing too, and the box closes up.
+      // Rounded up, since a width a fraction short would end the text in an ellipsis.
       const measured = Math.ceil(words.getBoundingClientRect().width)
       setWidth(measured > 0 || !words.textContent ? measured : null)
     }

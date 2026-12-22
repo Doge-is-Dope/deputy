@@ -11,8 +11,8 @@ volume; without SOCKET, the server listens on PORT.
 
 POST /run   {thread, task, script, seconds} -> {code, output, cut}; code null on timeout
 POST /write {thread, path, content}         -> {path, bytes}
-PUT /files?thread=&path=[&source=], the file -> {path, bytes, written}; keeps the same or a newer source run
-HEAD /files?thread=&path=[&source=]         -> 200 when that revision or newer is there, else 404
+PUT /files?thread=&path=, the file          -> {path, bytes, written}; never replaces a file there
+HEAD /files?thread=&path=                   -> 200 when the file is there, else 404
 GET /files?thread=&path=                    -> the file's bytes; 404 when missing
 POST /stop  {task}                          -> {stopped}
 POST /delete {thread}                       -> {deleted}; false when it had no folder
@@ -35,6 +35,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -86,14 +87,14 @@ def mark_used(thread: str) -> None:
 
 
 def record(thread: str) -> Path:
-    """What the runner keeps of a conversation, as JSON: when it was last used ("used") and the originating run of
-    each of its attachments ("sources"). Beside the folders, where commands cannot write, and under a name no
-    conversation's folder can have. The time is kept inside, not as the file's: a command can change that."""
+    """What the runner keeps of a conversation, as JSON: when it was last used ("used"). Beside the folders, where
+    commands cannot write, and under a name no conversation's folder can have. The time is kept inside, not as the
+    file's: a command can change that."""
     return WORKSPACE / ".conversations" / f"{thread}.json"
 
 
 def load(thread: str) -> dict:
-    """The conversation's record; {} for none or a broken one, whose attachments are then put again. One a command
+    """The conversation's record; {} for none or a broken one. One a command
     made unreadable raises PermissionError, so expiry passes over it."""
     try:
         return json.loads(record(thread).read_text())
@@ -222,27 +223,22 @@ def write(thread: str, path: str, content: str) -> dict:
     return {"path": written["path"], "bytes": written["bytes"]}
 
 
-def current(thread: str, target: Path, source: str | None) -> bool:
-    """An existing file from this source run or a later one (run ids sort by time), including the agent's edits."""
-    return target.is_file() and (source is None or load(thread).get("sources", {}).get(str(target), "") >= source)
-
-
-def put(thread: str, path: str, data: bytes, source: str | None = None) -> dict:
-    """Put a file, preserving edits to one already supplied by this source run or a later one."""
+def put(thread: str, path: str, data: bytes, replace: bool = True) -> dict:
+    """Put a file. Without `replace`, one already there stays as it is, such as an attachment the agent changed."""
     with files_lock:
         base = folder(thread)
-        target = inside(base, path)
-        shown = str(target.relative_to(base.resolve()))
-        if source is not None and current(thread, target, source):
-            return {"path": shown, "bytes": target.stat().st_size, "written": False}
-        write_beneath(thread, shown, data)
-        if source is not None:
-            save(thread, sources={**load(thread).get("sources", {}), str(target): source})
+        shown = str(inside(base, path).relative_to(base.resolve()))
+        try:
+            write_beneath(thread, shown, data, replace)
+        except FileExistsError:
+            return {"path": shown, "bytes": inside(base, path).stat().st_size, "written": False}
         return {"path": shown, "bytes": len(data), "written": True}
 
 
-def write_beneath(thread: str, name: str, data: bytes) -> None:
-    """Write a file in the conversation's folder by its checked path there, making its folders.
+def write_beneath(thread: str, name: str, data: bytes, replace: bool = True) -> None:
+    """Write a file in the conversation's folder by its checked path there, making its folders. Without `replace`, the
+    file is written under a temporary name and linked under its own, so it appears whole or not at all, and one
+    already there stays (FileExistsError).
 
     Like `read`, open each component relative to the preceding directory descriptor, following no symlink: a running
     command that swaps a checked folder for a symlink has the write refused, not sent where the symlink leads.
@@ -256,9 +252,20 @@ def write_beneath(thread: str, name: str, data: bytes) -> None:
             child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
             os.close(directory)
             directory = child
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
-        with os.fdopen(os.open(last, flags, 0o666, dir_fd=directory), "wb") as file:
-            file.write(data)
+        if replace:
+            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
+            with os.fdopen(os.open(last, flags, 0o666, dir_fd=directory), "wb") as file:
+                file.write(data)
+            return
+        temporary = f".placing-{uuid.uuid4().hex}"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        try:
+            with os.fdopen(os.open(temporary, flags, 0o666, dir_fd=directory), "wb") as file:
+                file.write(data)
+            os.link(temporary, last, src_dir_fd=directory, dst_dir_fd=directory)
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(temporary, dir_fd=directory)
     finally:
         os.close(directory)
 
@@ -375,9 +382,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             thread = query.get("thread", [None])[0]
             with files_lock:
-                there = url.path == "/files" and current(thread, inside(
-                    folder(thread), query.get("path", [None])[0]
-                ), query.get("source", [None])[0])
+                there = url.path == "/files" and inside(folder(thread), query.get("path", [None])[0]).is_file()
         except (ValueError, OSError):  # refused, or the folder or its record cannot be used
             there = False
         self.send_response(200 if there else 404)
@@ -394,8 +399,7 @@ class Handler(BaseHTTPRequestHandler):
         query = parse_qs(url.query)
         try:
             self._send(200, put(
-                query.get("thread", [None])[0], query.get("path", [None])[0], self.rfile.read(length),
-                source=query.get("source", [None])[0],
+                query.get("thread", [None])[0], query.get("path", [None])[0], self.rfile.read(length), replace=False,
             ))
         except (Refused, ValueError) as error:
             self._send(400, {"error": str(error)})

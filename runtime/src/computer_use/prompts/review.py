@@ -1,4 +1,4 @@
-"""Auto review's instructions, and how a step comes to it."""
+"""Auto review's instructions, and the message that presents a step to it."""
 
 from collections.abc import Sequence
 
@@ -56,8 +56,6 @@ user's language, in the same script as their messages (Traditional Chinese if th
 
 
 def review_context(opening: str, told: Sequence[str], actions: Sequence[str]) -> str:
-    """What the reviewer reads of a task: its opening, what the main agent told it meanwhile with the user's words, and
-    its actions so far."""
     sent = "".join(f"\n- {text}" for text in told)
     since = f"\n\nWhat the main agent told it during this task, with the user's words:{sent}" if sent else ""
     listed = "\n".join(actions)
@@ -65,5 +63,5 @@ def review_context(opening: str, told: Sequence[str], actions: Sequence[str]) ->
 
 
 def review_request(context: str, step: str) -> str:
-    """The review's message, before the screen the step was decided from."""
+    """Comes before the screen the step was chosen from."""
     return f"{context}\n\nThe step awaiting approval:\n{step}\n\nThe screen it was decided from, its target marked:"

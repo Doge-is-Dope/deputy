@@ -1,4 +1,10 @@
-import { useState, type ComponentProps, type ReactNode } from "react"
+import {
+  isValidElement,
+  useContext,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react"
 import { cn } from "cn"
 import { cjk } from "@streamdown/cjk"
 import { math } from "@streamdown/math"
@@ -16,21 +22,21 @@ import {
 import { CopyButton } from "@/components/copy-button"
 import { ScreenshotViewer } from "@/components/screenshot-viewer"
 import { useT } from "@/lib/i18n"
-import { dollarMath } from "@/lib/math"
+import { CODE, dollarMath, outsideCode } from "@/lib/math"
+import { citedSite, hostOf } from "@/lib/format"
+import { Favicon, FoundSites } from "@/components/favicon"
 
-// A code block's label row (h-9), each line of its code (leading-5) and its foot (pb-3), in px.
+// A code block's height in px: the label row (h-9), each code line (leading-5) and the bottom padding (pb-3).
 const blockHeight = (code: string) => 36 + 20 * code.split("\n").length + 12
 
-// The start of a fence still coming at the end of a streaming reply: backticks or tildes opening a line and, after
-// three or more, what follows them on it, the block's language. Held back until its line ends, it opens as a block
-// naming its language rather than as a stray backtick, then a plaintext block, then one renamed letter by letter.
+// An unfinished fence ending a streaming reply, with its language line. Held back until the line ends, so the block
+// opens with its language rather than a stray backtick, then plaintext, then the name letter by letter.
 const OPENING_FENCE = /(^|\n)(`{1,2}|~{1,2}|(`{3,}|~{3,})[^\n`]*)$/
-// A table's delimiter row, under its header: cells of dashes, each perhaps with a colon either side.
+// A table's delimiter row: cells of dashes, each with optional colons.
 const DELIMITER = /^\|?[ \t]*:?-+:?[ \t]*(\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/
 
-/** A streaming reply's text with a table at its end drawn only as a table, a whole row at a time: the row still coming
- * held back (with a line break just after a row, which would draw the table as words for a moment), and the table
- * with it until its header and delimiter rows are whole. Otherwise a paragraph of pipes turns into a shorter table. */
+/** Renders a streaming table one whole row at a time, holding back an incomplete last row or a trailing line break.
+ * The whole table waits for its header and delimiter, or a paragraph of pipes would show first. */
 function wholeRows(text: string): string {
   const lines = text.split("\n")
   if (lines.at(-1)?.startsWith("|")) lines.pop()
@@ -43,17 +49,43 @@ function wholeRows(text: string): string {
   return lines.join("\n")
 }
 
-/** A streaming reply's text without what would draw as something else until it is whole: a fence or a table row
- * still coming. */
-const unfinished = (text: string) =>
-  wholeRows(text.replace(OPENING_FENCE, "$1"))
+// A source cited after the words it backs, as replies write one: "([example.org](https://example.org/…))". Its
+// address is <…> with an optional title, or may hold one pair of parentheses, as Wikipedia's do.
+const WORDS = String.raw`[\p{L}\p{N}.-]*`
+const ADDRESS = String.raw`(?:[^()\s<]|\([^()\s]*\))`
+const TARGET = String.raw`(<[^>\n<]+>(?: "[^"\n]*")?|${ADDRESS}+)`
+// What follows "](" of a source still being written.
+const WRITING = String.raw`(?:<[^>\n<]*(?:>(?: (?:"[^"\n]*"?)?)?)?|${ADDRESS}*(?:\([^()\s]*)?)`
+const CITED = new RegExp(String.raw`\((\[(${WORDS})\]\(${TARGET}\))\)`, "gu")
+// As much of "[site](address)" as has come.
+const SOURCE = String.raw`\[${WORDS}(?:\](?:\(${WRITING}(?:\))?)?)?`
+// At the end of the last line: "(" and as much of a source as has come, or of the next one after ", ", or "[site]("
+// and part of its address. Not \( or \[, which open formulas, nor ![, a picture, nor a parenthesis right after a
+// word, as in code.
+const CITING = new RegExp(
+  String.raw`(?:(?<![\\A-Za-z0-9_])\((?:${SOURCE})?|(?<=, )${SOURCE}|(?<![\\!])\[${WORDS}\]\(${WRITING})$`,
+  "u"
+)
 
-/** Fenced code with language and copy controls. Hide an incomplete closing fence
- * while streaming so it does not flash as a final code line. Out of view, it is not
- * drawn: each block scrolls sideways, and every such scroller in the conversation
- * made each frame of a streaming reply costlier to put on screen. It keeps the height
- * it last had, or its lines' until it has been seen: a block drawn anew (as a reply
- * that has streamed is drawn again whole) holds its place from its first frame. */
+/** The text without a source still being written at its end, outside code, so the source shows at once as its chip
+ * rather than as characters and an underlined link that later turn into one. */
+function citing(text: string): string {
+  const start = text.lastIndexOf("\n") + 1
+  const line = text.slice(start)
+  const code = [...text.matchAll(CODE)].at(-1)
+  const inCode =
+    (code !== undefined && code.index + code[0].length === text.length) ||
+    (line.match(/`/g)?.length ?? 0) % 2 === 1
+  return inCode ? text : text.slice(0, start) + line.replace(CITING, "")
+}
+
+/** Drops an unfinished fence or table row, or a source still being cited, which render differently until complete. */
+const unfinished = (text: string) =>
+  wholeRows(citing(text.replace(OPENING_FENCE, "$1")))
+
+/** Fenced code with language and copy controls; an incomplete closing fence is hidden. Off screen it isn't rendered,
+ * since each sideways scroller made streaming frames costlier to paint. It keeps its last height, or its lines' height
+ * until first seen, so a block rendered anew holds its place. */
 function CodeBlock({ code, language }: { code: string; language: string }) {
   const writing = useIsCodeFenceIncomplete()
   const shown = writing ? code.replace(/(^|\n)(`+|~+)$/, "") : code
@@ -62,7 +94,7 @@ function CodeBlock({ code, language }: { code: string; language: string }) {
       className="overflow-hidden rounded-xl bg-muted [content-visibility:auto]"
       style={{ containIntrinsicSize: `auto ${blockHeight(shown)}px` }}
     >
-      {/* A block that names no language is plaintext, in every language. */}
+      {/* A block with no language is labeled plaintext, in every UI language. */}
       <div className="flex h-9 items-center gap-2 pr-1.5 pl-4 font-mono text-xs text-muted-foreground">
         <span className="min-w-0 flex-1 truncate">
           {language || "plaintext"}
@@ -70,7 +102,7 @@ function CodeBlock({ code, language }: { code: string; language: string }) {
         <CopyButton text={code} disabled={writing} />
       </div>
       <pre className="overflow-x-auto px-4 pb-3 font-mono text-sm leading-5">
-        {/* A line's room before its first character, so the block does not grow when it comes. */}
+        {/* Holds a line's height before the first character arrives. */}
         <code>{shown || " "}</code>
       </pre>
     </div>
@@ -98,8 +130,7 @@ function Table({ children }: ComponentProps<"table"> & ExtraProps) {
   )
 }
 
-/** A file in a conversation's workspace, where the coding agent reports what it made: its address through the
- * authenticated API, and its name. */
+/** A workspace file's URL through the authenticated API, and its name as written, percent-escapes decoded. */
 function workspaceFile(href: string | undefined) {
   const file = /^\/workspace\/([A-Za-z0-9][A-Za-z0-9._-]{0,99})\/(.+)$/.exec(
     href ?? ""
@@ -107,15 +138,22 @@ function workspaceFile(href: string | undefined) {
   return file
     ? {
         url: `/api/conversations/${file[1]}/files/${file[2]}`,
-        name: file[2].split("/").at(-1)!,
+        name: decoded(file[2].split("/").at(-1)!),
       }
     : null
 }
-// A picture the page shows where it is linked; any other file only downloads.
+
+function decoded(name: string) {
+  try {
+    return decodeURIComponent(name)
+  } catch {
+    return name // a stray % left as written
+  }
+}
+// Image files show inline where they are linked. Any other file only downloads.
 const PICTURE = /\.(png|jpe?g|webp)$/i
 
-/** A picture the coding agent made, where the reply links it: up to 320 tall, full size in the viewer on a click, the
- * link to download it under it. */
+/** An image the coding agent made, up to 320px tall, full size on click, with a download link below. */
 function Picture({
   url,
   name,
@@ -154,8 +192,8 @@ function Picture({
   )
 }
 
-/** An image is shown as its alt text: loading it would send its address, which text the agent read on a page could
- * have filled with what it saw, to any site. One the coding agent made, in its workspace, is shown. */
+/** Renders as alt text: loading it would send its URL to any site, and a page the agent read could have filled that
+ * URL with what it saw. Images from the workspace are shown. */
 function Image({ src, alt }: ComponentProps<"img"> & ExtraProps) {
   const file = workspaceFile(typeof src === "string" ? src : undefined)
   if (file && PICTURE.test(file.name))
@@ -167,9 +205,72 @@ function Image({ src, alt }: ComponentProps<"img"> & ExtraProps) {
   return alt ?? null
 }
 
-/** The coding agent reports paths in its conversation's workspace. Downloads go through the authenticated API; a
- * picture shows where it is linked. */
+/** A cited source: a link whose words are its own site, as a chip with the site's icon; its title shows on hover. */
+function Source({
+  href,
+  site,
+  words,
+  title,
+}: {
+  href: string
+  site: string
+  words: string
+  title?: string
+}) {
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      title={title || href}
+      aria-label={title ? `${words}: ${title}` : words}
+      className="mx-0.5 inline-flex h-5 max-w-56 items-center gap-1 rounded-full border border-border px-2 align-[-0.2em] text-xs leading-none text-muted-foreground no-underline outline-none hover:border-foreground/20 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+    >
+      <Favicon host={site} className="size-3 rounded-sm" />
+      {/* Centred on its lowercase letters, as a site's name mostly is; the padding keeps ascenders and descenders
+          clear of the clip. */}
+      <span className="-my-1 truncate py-1 [text-box:trim-both_ex_alphabetic]">
+        {words}
+      </span>
+    </a>
+  )
+}
+
+/** The words of rendered markdown: while a reply streams, each character is an element of its own. */
+function textOf(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node)
+  if (Array.isArray(node)) return node.map(textOf).join("")
+  if (isValidElement<{ children?: ReactNode }>(node))
+    return textOf(node.props.children)
+  return ""
+}
+
+/** Workspace paths download through the authenticated API; an image shows where it is linked. A link named by its
+ * own site is a cited source. */
 function Link({ href, children, ...props }: ComponentProps<"a"> & ExtraProps) {
+  const words = textOf(children)
+  const site = href === undefined ? null : citedSite(words, href)
+  const found = useContext(FoundSites)
+  if (site !== null)
+    return <Source href={href!} site={site} words={words} title={props.title} />
+  // A page the searches found, linked by the reply's own words: its site's icon, in the sources' quieter ink.
+  const host = href === undefined ? null : hostOf(href)
+  if (host !== null && found.has(host))
+    return (
+      <a
+        href={href}
+        target="_blank"
+        rel="noopener noreferrer"
+        title={props.title || href}
+        className="rounded-sm text-muted-foreground no-underline outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+      >
+        <Favicon
+          host={host}
+          className="mr-1 inline-block size-3.5 rounded-full align-[-0.15em]"
+        />
+        {children}
+      </a>
+    )
   const file = workspaceFile(href)
   if (file && PICTURE.test(file.name))
     return (
@@ -190,17 +291,28 @@ function Link({ href, children, ...props }: ComponentProps<"a"> & ExtraProps) {
   )
 }
 
-// Streamdown redraws a message only when a setting it is given is another object, so each is made once, here.
+// Streamdown re-renders a message whenever a prop is a new object, so each one is created once, here.
 const COMPONENTS: Components = { code: Code, table: Table, img: Image, a: Link }
-// Math is drawn by KaTeX (its stylesheet is index.css's), from $$ only: a single $ is a price (lib/math.ts).
+// KaTeX renders math (its stylesheet is in index.css), from $$ only, since a single $ is a price (lib/math.ts).
 const PLUGINS = { cjk, math }
-// A line break the model wrote stays one, as the plain text showed it.
+// Keep each line break the model wrote, as plain text would show it.
 const REMARK = [...Object.values(defaultRemarkPlugins), remarkBreaks]
 // Render raw HTML as text so content such as <Enter> is preserved.
 const REHYPE = [defaultRehypePlugins.sanitize, defaultRehypePlugins.harden]
 const LINKS = { enabled: false }
 // Animate by character: word-based splitting would reveal an entire Chinese phrase at once.
 const FADE = { sep: "char" } as const
+
+/** A whole source without the parentheses around it, which its chip replaces. Code stays as written. */
+function sources(text: string): string {
+  return outsideCode(text, (prose) =>
+    prose.replace(
+      CITED,
+      (whole, link: string, words: string, target: string) =>
+        citedSite(words, target.replace(/^<([^>]*)>.*$/u, "$1")) ? link : whole
+    )
+  )
+}
 
 /** Render static or streaming markdown with Streamdown and the app's element styles. */
 export function Markdown({
@@ -226,9 +338,11 @@ export function Markdown({
       linkSafety={LINKS}
     >
       {dollarMath(
-        (streaming ? unfinished(text) : text).replaceAll(
-          "](sandbox:/workspace/",
-          "](/workspace/"
+        sources(
+          (streaming ? unfinished(text) : text).replaceAll(
+            "](sandbox:/workspace/",
+            "](/workspace/"
+          )
         ),
         streaming
       )}

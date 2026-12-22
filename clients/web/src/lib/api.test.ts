@@ -54,7 +54,7 @@ const desktop = (part: Partial<DesktopStatus>) =>
     id: "pc",
     name: "PC",
     os: "windows",
-    computer: { connected: true, detail: "", final: false },
+    computer: { connected: true, detail: "", final: false, reason: "" },
     active: null,
     control: { owner: "agent", since: 100, reason: "" },
     approval: null,
@@ -142,7 +142,7 @@ describe("a task's computer", () => {
     id: "b",
     active: "task-2",
     control: { owner: "user", since: 42, reason: "taken over from web" },
-    computer: { connected: false, detail: "gone", final: false },
+    computer: { connected: false, detail: "gone", final: false, reason: "" },
   })
   const two = { running: [], desktops: [a, b] } as unknown as Status
 

@@ -1,7 +1,6 @@
 import { cn } from "cn"
 
-// One shape of a placeholder, the text at 10% over whatever it sits on. It does not pulse by itself: what holds the
-// shapes does, as one animation however many there are.
+// One placeholder shape: the text color at 10%. Its container pulses, as one animation for all shapes.
 function Skeleton({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div

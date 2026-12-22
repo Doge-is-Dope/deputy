@@ -9,18 +9,14 @@ import {
   type Variant,
 } from "@/lib/themes"
 
-// How the app looks: light or dark, the system's unless one was chosen, and a theme for each of the
-// two. A theme is three colors (lib/themes.ts) and the one it started from; the colors can
-// be changed one by one, and the theme stays named as it was. All of it is kept in this browser. It ends up on <html>:
-// the mode as data-mode, the mode's three colors as --theme-surface, --theme-ink and --theme-accent, which index.css
-// works every other color out from, and the theme's --takeover. index.html sets the three once before the first paint,
-// so the page never flashes other colors; from then on they are kept here.
+// Light or dark (the system's unless chosen) and a theme for each: three colors (lib/themes.ts) and its preset.
+// Kept in this browser and set on <html> as data-mode, --theme-surface/-ink/-accent (index.css derives the rest) and
+// --takeover. index.html sets the colors before the first paint so nothing flashes.
 
 export type Mode = "system" | "light" | "dark"
 
 export type { Seed, Variant }
 
-/** A mode's theme: the colors it has now, and the theme they started from. */
 type ThemeChoice = Seed & { id: string }
 
 export type ColorRole = keyof Seed
@@ -57,7 +53,7 @@ function write(key: string, value: string | null) {
     if (value === null) localStorage.removeItem(key)
     else localStorage.setItem(key, value)
   } catch {
-    // Not stored; the choice still holds until the page reloads.
+    // Not stored; the choice holds until reload.
   }
 }
 
@@ -66,18 +62,17 @@ function storedTheme(variant: Variant): ThemeChoice {
     const value = JSON.parse(read(`theme-${variant}`) ?? "null")
     if (isChoice(value)) return value
   } catch {
-    // Not a theme: the default stands.
+    // Not a valid theme, so the default stands.
   }
   return defaultChoice(variant)
 }
 
-/** The choices, and the mode they come to (the system's while the mode is "system"), put on <html>. */
+/** Applies the choices to <html>, resolving "system" to the system's mode. */
 function applied(mode: Mode, themes: Record<Variant, ThemeChoice>) {
   const resolved: Variant =
     mode === "system" ? (systemDark.matches ? "dark" : "light") : mode
   const root = document.documentElement
-  // The whole page takes the new colors in one frame (index.css): the styles are worked out once with no
-  // transitions, so none starts when they come back.
+  // Switch in one frame (index.css): styles are computed once with transitions off, so none starts after.
   root.dataset.themeChanging = ""
   root.dataset.mode = resolved
   for (const [name, value] of Object.entries(
@@ -101,11 +96,9 @@ const appearance = store(stored())
 const apply = (mode: Mode, themes: Record<Variant, ThemeChoice>) =>
   appearance.set(applied(mode, themes))
 
-// The system can switch while the page is open (at sunset, say); it matters only while it is the choice.
 systemDark.addEventListener("change", () =>
   apply(appearance.get().mode, appearance.get().themes)
 )
-// A choice made in another tab applies here too.
 addEventListener("storage", (event) => {
   if (
     event.key === null ||
@@ -115,7 +108,7 @@ addEventListener("storage", (event) => {
     appearance.set(stored())
 })
 
-/** A theme's three colors as the properties index.css reads, for <html> or a subtree drawn in another theme. */
+/** For <html> or a subtree drawn in another theme. */
 export function seedStyle(seed: Seed) {
   return {
     "--theme-surface": seed.surface,
@@ -124,7 +117,7 @@ export function seedStyle(seed: Seed) {
   } as CSSProperties & Record<string, string>
 }
 
-/** A mode's theme as the properties index.css reads: its three colors, and its own takeover color. */
+/** The three colors plus the theme's takeover color. */
 export function themeStyle(choice: ThemeChoice, variant: Variant) {
   return {
     ...seedStyle(choice),
@@ -144,12 +137,11 @@ function setChoice(variant: Variant, choice: ThemeChoice) {
   apply(mode, { ...themes, [variant]: choice })
 }
 
-/** Start a mode's theme over from one of the list. */
 export function setTheme(variant: Variant, preset: Preset) {
   setChoice(variant, { id: preset.id, ...preset[variant] })
 }
 
-/** Change one of a mode's three colors; the theme keeps its name. */
+/** Changes one color; the theme keeps its name. */
 export function setColor(variant: Variant, role: ColorRole, color: string) {
   const value = color.toLowerCase()
   if (!HEX.test(value)) return

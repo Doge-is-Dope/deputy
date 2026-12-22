@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -19,10 +20,9 @@ import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible"
 import { useT } from "@/lib/i18n"
 import { ChevronDownIcon } from "@/components/icons"
 import { carriedBy, RECENTS, TAKES } from "@/components/sidebar/drag"
-import { FOLD } from "@/components/sidebar/motion"
+import { fold, FOLD } from "@/components/sidebar/motion"
 import type { Lists } from "@/hooks/use-api"
 
-// How long the recents' end waits to ask for a page again after one did not load.
 const RETRY_MS = 5000
 
 function LoadingRows({ ref }: { ref?: Ref<HTMLLIElement> }) {
@@ -51,7 +51,7 @@ export function SectionLabel({
 }: {
   label: string
   open: boolean
-  onOpen?: (open: boolean) => void // none: it does not fold, and is a heading only
+  onOpen?: (open: boolean) => void // without it, the label is a plain heading that doesn't fold
 }) {
   if (!onOpen)
     return (
@@ -77,6 +77,37 @@ export function SectionLabel({
   )
 }
 
+/** Starred conversations from anywhere. Never paged, and not a drop target. The section folds with its first or
+ * last row (`moving`), so the heading doesn't pop. */
+export function StarredGroup({
+  open,
+  onOpen,
+  moving,
+  children,
+}: {
+  open: boolean
+  onOpen: (open: boolean) => void
+  moving?: "in" | "out" // the section opens with its first row, or closes with its last
+  children: ReactNode
+}) {
+  const t = useT()
+  const group = useRef<HTMLDivElement | null>(null)
+  useLayoutEffect(() => {
+    if (!group.current || !moving) return
+    return fold(group.current, moving, "fold")
+  }, [moving])
+  return (
+    <SidebarGroup ref={group} className="py-0">
+      <SectionLabel label={t.sidebar.starred} open={open} onOpen={onOpen} />
+      <Collapsible open={open}>
+        <CollapsibleContent className={FOLD}>
+          <SidebarMenu>{children}</SidebarMenu>
+        </CollapsibleContent>
+      </Collapsible>
+    </SidebarGroup>
+  )
+}
+
 /** Recent conversations with infinite scrolling. Dropping a conversation here removes it from its project. */
 export function RecentsGroup({
   open,
@@ -88,8 +119,8 @@ export function RecentsGroup({
   open: boolean
   onOpen: (open: boolean) => void
   lists: Lists
-  scroller: RefObject<HTMLElement | null> // the list that scrolls, around the group
-  children: ReactNode // their rows
+  scroller: RefObject<HTMLElement | null>
+  children: ReactNode
 }) {
   const t = useT()
   const { setNodeRef, isOver, active } = useDroppable({ id: RECENTS })
@@ -105,8 +136,7 @@ export function RecentsGroup({
       ([entry]) => entry.isIntersecting && load(null),
       { root: scroller.current, rootMargin: "200px" }
     )
-    // After a page that did not load, the end waits before asking again: a runtime that cannot be reached answers at
-    // once, and each answer puts a new end in view.
+    // An unreachable runtime fails at once and each failure puts a new end in view, so wait or it retries nonstop.
     const waited = setTimeout(
       () => observer.observe(end),
       failed ? RETRY_MS : 0
@@ -129,7 +159,7 @@ export function RecentsGroup({
         label={t.sidebar.recents}
         open={open}
         onOpen={(open) => {
-          // The room under its label, down to the end of what scrolls: all its fold moves over (FOLD).
+          // Cap the fold at the room between the label and the bottom of the scroller (FOLD).
           const label = group.current?.firstElementChild
           if (label && scroller.current)
             group.current!.style.setProperty(
@@ -143,8 +173,7 @@ export function RecentsGroup({
         <CollapsibleContent className={FOLD}>
           <SidebarMenu>
             {children}
-            {/* Animate placeholders only while loading. Reobserve each replacement so a visible end
-                keeps loading pages until it fills the viewport. */}
+            {/* Reobserve each replacement so a visible end keeps loading until the view is full. */}
             {more &&
               (lists.loading(null) ? (
                 <LoadingRows ref={setEnd} />
@@ -154,7 +183,7 @@ export function RecentsGroup({
           </SidebarMenu>
         </CollapsibleContent>
       </Collapsible>
-      {/* A conversation carried out of a project, over the recents: a line around them, on the rows' column. */}
+      {/* Outlined while a conversation from a project is dragged over it. */}
       {isOver && carried !== undefined && carried.project !== null && (
         <span
           aria-hidden

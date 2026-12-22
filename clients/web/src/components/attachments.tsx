@@ -21,7 +21,7 @@ import {
 import { useT } from "@/lib/i18n"
 import { openFile, type Thumb } from "@/lib/side-panel"
 
-/** The small copy a clicked picture already shows, for its tab to show until the file has come. */
+/** The small copy a clicked picture already shows, which its tab shows until the file has loaded. */
 function thumbOf(element: Element): Thumb | undefined {
   const img = element.querySelector("img")
   if (!img?.naturalWidth) return undefined
@@ -32,7 +32,7 @@ function thumbOf(element: Element): Thumb | undefined {
   }
 }
 
-// An image's tile and a file's card are 56 tall, rounded 20: 8 inside the composer's 28 corner.
+// 56px tall with radius 20: 8px inside the composer's 28 corner.
 const TILE = "h-14 rounded-2xl border"
 
 function FileCard({
@@ -53,7 +53,7 @@ function FileCard({
         className
       )}
     >
-      {/* 8 inside the card's 20 corner: rounded 12. */}
+      {/* 8px inside the card's 20 corner, so radius 12. */}
       <span className="relative flex size-10 shrink-0 items-center justify-center rounded-lg bg-muted">
         {mark || <DocumentIcon />}
       </span>
@@ -67,14 +67,13 @@ function FileCard({
   )
 }
 
-// A tile's remove button sits on its top right corner, its middle on the rounded edge (6 in from the corner of a 20
-// radius), half over the row's 8 above the tiles. Solid in the ink's color, ringed in the composer's own fill so it
-// stands apart from any photo under it. Where something can hover it comes as the pointer comes over the tile or the
-// keyboard reaches it; on a touch screen it stays.
+// The remove button's center sits on the tile's rounded top right edge (6px in from the corner of a 20 radius), half
+// over the row's 8px above. Solid ink ringed in the composer's fill, to stand apart from photos. Shown on hover or
+// keyboard focus, always on touch screens.
 const REVEAL =
   "transition-[opacity,scale] duration-200 motion-reduce:transition-none [@media(hover:hover)]:scale-90 [@media(hover:hover)]:opacity-0 group-hover/tile:scale-100 group-hover/tile:opacity-100 group-has-[:focus-visible]/tile:scale-100 group-has-[:focus-visible]/tile:opacity-100"
 
-// A failed tile's warning and its retry, in one place: one grows out of a blur as the other shrinks into one.
+// A failed tile's warning and retry icons share one spot: one grows out of a blur as the other shrinks into one.
 const SWAP =
   "col-start-1 row-start-1 transition-[opacity,scale,filter] duration-200 motion-reduce:transition-none"
 const AWAY =
@@ -82,9 +81,8 @@ const AWAY =
 const BACK =
   "[@media(hover:hover)]:group-hover/tile:scale-100 [@media(hover:hover)]:group-hover/tile:opacity-100 [@media(hover:hover)]:group-hover/tile:blur-none group-has-[:focus-visible]/tile:scale-100 group-has-[:focus-visible]/tile:opacity-100 group-has-[:focus-visible]/tile:blur-none"
 
-/** What is attached to the message being written in `draft`, at the top of the composer: each with a button to take
- * it off, a spinner while it uploads, and a warning that turns into a way to try again if it failed. A photo that has
- * uploaded opens in the side panel, to mark up. */
+/** The draft's attachments, atop the composer: each with a remove button, a spinner while uploading, and a warning
+ * that turns into a retry if the upload failed. An uploaded photo opens in the side panel for markup. */
 export function AttachmentTiles({
   draft,
   list,
@@ -97,8 +95,7 @@ export function AttachmentTiles({
   onRetry: (key: string) => void
 }) {
   const t = useT()
-  // Taken off, a tile goes once it has shrunk away (its fade ends, attach-tile in index.css); the last ones once their
-  // row has closed, since the row eases from the height they give it.
+  // Removed tiles are dropped once shrunk away (attach-tile, index.css), or, if all go, once the row has closed.
   const [leaving, setLeaving] = useState<string[]>([])
   const closing =
     list.length > 0 && list.every((each) => leaving.includes(each.key))
@@ -106,9 +103,8 @@ export function AttachmentTiles({
     keys.forEach(onRemove)
     setLeaving((all) => all.filter((key) => !keys.includes(key)))
   }
-  // One row that scrolls sideways when it outgrows the composer, edge to edge: the tiles start 8 in, and one half out
-  // of view runs to the border, cut along the composer's corners. The end has 8 more, so the last tile's X clears the
-  // corner.
+  // An edge-to-edge row that scrolls sideways when it outgrows the composer, clipped along its corners. Tiles start
+  // 8px in; the end has 8px more, so the last tile's X clears the corner.
   return (
     <ul
       data-closing={closing || list.length === 0 || undefined}
@@ -130,9 +126,8 @@ export function AttachmentTiles({
           key: each.key,
           name: each.name,
         } as const
-        // A failed upload's warning, its reason said once in a notice: over the whole photo, in a card's icon. Where
-        // something can hover, the pointer or the keyboard on the tile turns it into the way to try again; a tap on a
-        // touch screen tries again as it is.
+        // A failed upload's warning (the reason shows once in a notice). Hover or focus turns it into the retry
+        // button; on touch screens a tap retries.
         const retry = failed && (
           <button
             type="button"
@@ -149,7 +144,7 @@ export function AttachmentTiles({
             />
           </button>
         )
-        // One that cannot go however often it is tried: its warning only, until it is taken off.
+        // An upload that can never succeed, however often retried, shows only its warning until removed.
         const warning = each.state === "rejected" && (
           <span
             className={cn(
@@ -180,7 +175,7 @@ export function AttachmentTiles({
             className="group/tile attach-tile relative shrink-0"
           >
             {image ? (
-              // Until its preview is made, or for a file that turns out to be no image: the plain square.
+              // A plain square until its preview is made, or for a file that turns out not to be an image.
               <span
                 className={cn(
                   TILE,
@@ -216,7 +211,7 @@ export function AttachmentTiles({
                 {warning}
               </span>
             ) : each.state === "ready" && previewOf(each.name) ? (
-              // Once it has uploaded, one that can be shown opens in the side panel, as a message's does.
+              // Once uploaded, a file that can be previewed opens in the side panel, as in a sent message.
               <button
                 type="button"
                 onClick={() => openFile(source)}
@@ -229,14 +224,13 @@ export function AttachmentTiles({
                 />
               </button>
             ) : (
-              // On a touch screen the button stays, so the name stops short of it.
+              // On touch screens the remove button always shows, so the name stops short of it.
               <FileCard
                 name={each.name}
                 mark={spinner || retry || warning}
                 className="[@media(hover:none)]:pr-5"
               />
             )}
-            {/* None while it uploads. */}
             {each.state !== "uploading" && (
               <button
                 type="button"
@@ -257,9 +251,7 @@ export function AttachmentTiles({
   )
 }
 
-// The cards in the drop overlay, drawn in the page's ink so they suit every theme: a photo (a sky, the sun and two
-// hills) and a page of a document (its corner folded down, a heading and lines of text, whatever its kind). They lift
-// off the page a little.
+// The drop overlay's cards, in the page's ink to suit every theme: a photo and a document page (for any file type).
 const DROP_CARD = "drop-card absolute"
 
 function DropPhoto() {
@@ -331,8 +323,7 @@ function DropDocument() {
   )
 }
 
-/** Over the whole page while files are dragged over it: let go anywhere and they are attached. A photo and a
- * document fan out from one place (drop-card in index.css). */
+/** Covers the page while files are dragged over it; dropping anywhere attaches them. */
 export function DropOverlay() {
   const t = useT()
   return createPortal(
@@ -356,9 +347,8 @@ export function DropOverlay() {
   )
 }
 
-/** What the user attached to a message, over its bubble: images, PDFs and plain text open in the side panel, other
- * files download. Each is marked with its place in the message's list, for its move from the composer's tile when
- * sent from here (message-send.ts). */
+/** A message's attachments, above its bubble. Images, PDFs and plain text open in the side panel; others download.
+ * Each is tagged with its index, so a just-sent message can move it in from the composer's tile (message-send.ts). */
 export function MessageAttachments({
   run,
   attachments,
@@ -369,21 +359,20 @@ export function MessageAttachments({
   const t = useT()
   const [open, setOpen] = useState(false)
   const phone = useIsMobile()
-  // A photo is kept under one of these; any other file is a card to download. One just sent has its preview instead.
+  // Photos are stored with one of these extensions; other files are cards. One just sent has its preview instead.
   const photo = (each: Shown) =>
     each.file ? /\.(png|jpg|webp)$/.test(each.file) : each.preview !== undefined
   const images = attachments.filter(photo)
   const files = attachments.filter((each) => !photo(each))
-  // Four make a square; otherwise rows of up to three.
   const columns = images.length === 4 ? 2 : Math.min(images.length, 3)
   const cards = Math.min(files.length, 2)
-  // On a phone they fold to their first row, the rest one tap away.
+  // On a phone they fold to their first row, with the rest one tap away.
   const folded = phone && !open
   const shownImages = folded ? images.slice(0, columns) : images
   const shownFiles = folded ? files.slice(0, images.length ? 0 : 1) : files
   const more = attachments.length - shownImages.length - shownFiles.length
-  // Images first, up to 128 each, narrower where the message is (a phone); then the files, two cards to a row where
-  // they fit, one on a phone. Each group fills its rows from the right, as the message is.
+  // Images first, up to 128px each and narrower where the message is (a phone), then the files, two cards to a row
+  // where they fit and one on a phone. Each group fills its rows from the right, like the message.
   return (
     <div className="mb-1 flex max-w-[85%] flex-col items-end gap-2">
       {shownImages.length > 0 && (
@@ -394,7 +383,7 @@ export function MessageAttachments({
           }}
         >
           {shownImages.map((each, index) => (
-            // Keyed by place, so the preview of one just sent stays up while the kept file loads in its place.
+            // Keyed by index, so the preview of one just sent stays up while the stored file loads in its place.
             <button
               key={index}
               type="button"
@@ -410,7 +399,7 @@ export function MessageAttachments({
                 width: `calc((100% - ${columns - 1} * 0.5rem) / ${columns})`,
               }}
             >
-              {/* The 192 thumbnail for a tile up to 128 wide, loaded once it scrolls near. */}
+              {/* The 192px thumbnail for a tile up to 128px wide, loaded once it scrolls near. */}
               <img
                 data-sent-index={attachments.indexOf(each)}
                 src={
@@ -445,7 +434,7 @@ export function MessageAttachments({
               "data-sent-index": attachments.indexOf(each),
               className: "data-sending:relative data-sending:z-10",
             }
-            // One that can be shown opens in the side panel; any other downloads, as one just sent waits for its file.
+            // A file that can be previewed opens in the side panel. Others download, once a just-sent one is stored.
             return each.file && previewOf(each.name) ? (
               <button
                 key={index}

@@ -50,22 +50,21 @@ import {
   type FileTab,
 } from "@/lib/side-panel"
 
-// How far the tab row fades out where tabs are out of sight.
+// The width of the tab row's fade (px) where tabs are out of sight.
 const FADE = 32
 
-// The narrowest panel whose bar holds the markup tools with 取消 and the copy's button.
+// The narrowest panel whose bottom bar fits the markup tools plus 取消 and the add-copy button.
 const ROOMY = 480
 
 const TAB =
   "group/tab relative flex h-9 shrink-0 items-center rounded-lg transition-colors duration-150"
-// A tab's selected fill, and the hover's: the pressed button's and the ghost button's.
+// A tab's selected and hover fills, matching the pressed button and the ghost button.
 const fill = (selected: boolean) =>
   selected
     ? "bg-secondary"
     : "text-muted-foreground hover:bg-muted hover:text-foreground"
 
-/** A connected computer's tab: its name, how it is reached and whether the user has it. With none connected, one tab
- * stands for the computer, with no id. */
+/** A connected computer's tab. With none connected, one tab with no id stands for the computer. */
 export type ComputerTabInfo = {
   id: string | null
   name: string
@@ -73,8 +72,7 @@ export type ComputerTabInfo = {
   yours: boolean
 }
 
-/** The computer's screen, with the connection's dot on it and, while the user has the desktop, lit in the takeover
- * color, which they are to hand back. */
+/** The computer's screen with the connection dot, lit in the takeover color while the user has the desktop. */
 function ComputerGlyph({
   connection,
   yours,
@@ -87,7 +85,7 @@ function ComputerGlyph({
       <MonitorIcon
         className={cn(
           "size-5",
-          // Its screen lit in the same color, so it shows at a glance; the stand's lines have no inside.
+          // Fill the screen in the same color so it shows at a glance. The stand's lines have no inside to fill.
           yours &&
             "text-takeover-glow [fill-opacity:0.22] dark:[fill-opacity:0.3]",
           // Cut out the lines around the dot so the tab's own background shows through.
@@ -109,7 +107,6 @@ function ComputerGlyph({
   )
 }
 
-/** An attachment's icon: a picture, or any other file. */
 function FileIcon({ file, className }: { file: FileTab; className?: string }) {
   return file.thumb || previewOf(file.source.name) === "image" ? (
     <PhotoIcon className={className} />
@@ -118,16 +115,15 @@ function FileIcon({ file, className }: { file: FileTab; className?: string }) {
   )
 }
 
-// The widest a name runs in the expanded view's button and its list.
+// The widest a name gets in the expanded view's button and its list.
 const PICKED_NAME = 256
 
-// How much of a name's end stays whole when it is cut: its last few characters and its extension.
+// How many characters at the end of a name's stem stay when the name is cut, along with its extension.
 const NAME_END = 4
 
 let ruler: CanvasRenderingContext2D | null = null
 
-/** The name as it fits `room` in `font`, cut in its middle as a file browser cuts one: its start gives way, while its
- * end and extension stay, so two files whose names begin alike still tell apart. */
+/** Fit the name into `room` by cutting its middle, keeping the end and extension so names that begin alike differ. */
 function fitted(name: string, room: number, font: string) {
   ruler ??= document.createElement("canvas").getContext("2d")!
   ruler.font = font
@@ -138,7 +134,7 @@ function fitted(name: string, room: number, font: string) {
   const stem =
     dot > 0 ? Array.from(name.slice(0, dot)).length : characters.length
   const cut = Math.max(0, stem - NAME_END)
-  // The most of `from` that fits in `space`, cut after as many characters.
+  // The longest prefix of `from` that fits in `space`.
   const most = (from: string[], space: number) => {
     let low = 0
     let high = from.length
@@ -149,19 +145,18 @@ function fitted(name: string, room: number, font: string) {
     }
     return from.slice(0, low).join("")
   }
-  // An end keeps a character of the stem at least: "….png" alone tells no file from another.
+  // Keep at least one character of the stem in the end, since "….png" alone can't tell files apart.
   for (let endAt = cut; endAt < stem; endAt++) {
     const end = `…${characters.slice(endAt).join("")}`
     const endWidth = width(end)
     if (endWidth <= room)
       return most(characters.slice(0, endAt), room - endWidth) + end
   }
-  // Where no such end fits, the start does.
+  // If no such end fits, keep only the start.
   return `${most(characters, room - width("…"))}…`
 }
 
-/** A name fitted to its element, or to `room` where the element takes the width of what it holds; and whether it was
- * cut, for the full name on hover. */
+/** A name fitted to its element (or `room` if the element sizes to its content), and whether it was cut. */
 function useFitted(name: string, room?: number) {
   const ref = useRef<HTMLSpanElement>(null)
   const [shown, setShown] = useState(name)
@@ -177,7 +172,6 @@ function useFitted(name: string, room?: number) {
       )
     const observer = new ResizeObserver(fit)
     observer.observe(element)
-    // Measured again in the page's own font once it has come.
     void document.fonts.ready.then(fit)
     return () => observer.disconnect()
   }, [name, room])
@@ -193,8 +187,7 @@ function FileName({ name, room }: { name: string; room: number }) {
   )
 }
 
-/** A computer's tab, named after it, as an attachment's is: an even share of the row, no narrower than 120 (past that the row scrolls), its
- * name cut to fit; the connection is told to a screen reader, as the dot shows it. */
+/** A computer's tab, laid out like an attachment's. The aria-label says the connection state that the dot shows. */
 function ComputerTab({
   computer: { id, name, connection, yours },
   selected,
@@ -239,8 +232,8 @@ function ComputerTab({
   )
 }
 
-/** An attachment's tab: an even share of the row, no narrower than 120. Its close button shows on the chosen tab
- * and under the pointer, over another's name; while it holds markup a dot stands in for it until the pointer comes. */
+/** An attachment's tab: an even share of the row, at least 120px (then the row scrolls). Its close button shows when
+ * selected or hovered; with unsaved markup a dot replaces it until hovered. */
 function FileTabButton({
   file,
   selected,
@@ -253,7 +246,7 @@ function FileTabButton({
   const t = useT()
   const { name } = file.source
   const dirty = unsaved(file)
-  // Room kept at the end for the close button or the dot.
+  // Space kept at the end for the close button or the dot.
   const kept = selected || dirty
   const { ref: nameRef, shown: shownName, cut } = useFitted(name)
   return (
@@ -263,7 +256,7 @@ function FileTabButton({
         TAB,
         "min-w-30 grow basis-0 animate-in duration-200 ease-(--ease-out) zoom-in-95 fade-in motion-reduce:zoom-in-100",
         fill(selected),
-        // Its close button reached by keyboard shows as under the pointer.
+        // When its close button has keyboard focus, the tab shows its hover fill.
         !selected && "has-focus-visible:bg-muted"
       )}
     >
@@ -305,12 +298,12 @@ function FileTabButton({
         onClick={() => closeFile(file.key, shown)}
         className={cn(
           "absolute right-1 flex size-6 items-center justify-center rounded-xs text-muted-foreground transition-opacity hover:bg-foreground/8 hover:text-foreground focus-visible:opacity-100",
-          // A hover shows it where there is one; on a touch screen only the chosen tab's, and one unseen takes no tap.
+          // Shown on hover. On touch screens only the selected tab's button shows, and a hidden one ignores taps.
           selected && !dirty
             ? "opacity-100"
             : "opacity-0 [@media(hover:none)]:pointer-events-none",
           "[@media(hover:hover)]:group-hover/tab:opacity-100",
-          // In the tab's hover fill, the name fading out before it.
+          // Drawn in the tab's hover fill, with the name fading out just before it.
           !kept &&
             "bg-muted before:pointer-events-none before:absolute before:inset-y-0 before:right-full before:w-3 before:bg-linear-to-r before:from-transparent before:to-muted hover:bg-[color-mix(in_oklch,var(--muted),var(--foreground)_8%)]"
         )}
@@ -321,8 +314,7 @@ function FileTabButton({
   )
 }
 
-/** In place of the tabs while the panel fills the page, as a viewer's corner is: the chosen tab's icon, which opens
- * the list of them to choose another. */
+/** Replaces the tabs while the panel fills the page: the selected tab's button, which lists all tabs. */
 function TabPicker({
   files,
   tab,
@@ -336,7 +328,7 @@ function TabPicker({
 }) {
   const t = useT()
   const chosen = files.find((each) => each.key === tab)
-  // The button grows with the name up to this, as wide as the name's line in the list.
+  // The button grows with the name up to this width, the same as the name's width in the list.
   const {
     ref: nameRef,
     shown: shownName,
@@ -408,8 +400,7 @@ function TabPicker({
   )
 }
 
-/** The attachments' tabs, scrolling sideways once even the narrowest don't fit, with no bar; a side with tabs out of
- * sight fades out, and the chosen one is brought into view. */
+/** Scrolls sideways, without a scrollbar, once even the narrowest tabs don't fit; a side with hidden tabs fades. */
 function FileTabs({
   files,
   tab,
@@ -440,7 +431,7 @@ function FileTabs({
     observer.observe(element)
     return () => observer.disconnect()
   })
-  // A mouse's wheel scrolls it too: only a trackpad scrolls sideways. Not passive, so the page doesn't scroll instead.
+  // Let a mouse wheel scroll it too, since only a trackpad scrolls sideways. Not passive, so the page doesn't scroll.
   useEffect(() => {
     const element = row.current!
     const wheel = (event: WheelEvent) => {
@@ -448,15 +439,15 @@ function FileTabs({
       const overflows = element.scrollWidth > element.clientWidth
       if (sideways || !overflows) return
       event.preventDefault()
-      // Pixels a unit of the wheel moves: some wheels count in lines, each about 16 pixels.
+      // Pixels per wheel unit. Some wheels count in lines of about 16 pixels.
       const step = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1
       element.scrollLeft += event.deltaY * step
     }
     element.addEventListener("wheel", wheel, { passive: false })
     return () => element.removeEventListener("wheel", wheel)
   }, [])
-  // The row alone scrolls, never the page around it: while the panel slides in, the tab is still off screen, and
-  // scrolling it into view would shove the whole page aside. Clear of the 32 fade at either end.
+  // Scroll only the row: while the panel slides in, scrollIntoView would shove the whole page aside. The tab ends up
+  // clear of the 32px fades.
   useEffect(() => {
     const element = row.current
     const chosen = element?.querySelector(`[data-tab="${CSS.escape(tab)}"]`)
@@ -503,10 +494,8 @@ function FileTabs({
   )
 }
 
-/**
- * The panel beside the conversation: each connected computer's live view and the conversation's attachments, each a
- * tab along its top. The live view is drawn only while its tab is chosen: unseen, nothing is captured.
- */
+/** The panel beside the conversation, with a tab per computer and attachment. The live view renders only while its
+ * tab is selected, so nothing is captured unseen. */
 export function SidePanel({
   computer,
   computers,
@@ -532,8 +521,7 @@ export function SidePanel({
     showing(shown)
     return () => showing([])
   })
-  // Where the bar under a picture has no room for them (a phone, a narrow panel), marking up puts 取消 and the copy's
-  // button in the top row, and the tabs make way.
+  // Where the bar has no room (a phone, a narrow panel), markup puts 取消 and the add-copy button in the top row.
   const root = useRef<HTMLDivElement>(null)
   const [narrow, setNarrow] = useState(false)
   useLayoutEffect(() => {
@@ -562,8 +550,7 @@ export function SidePanel({
       ) : (
         computer
       )}
-      {/* Over the panel's top, as the corner buttons are, so the live view keeps its own layout under it. Its end
-        leaves room for them. */}
+      {/* Over the panel's top like the corner buttons, leaving them room, so the live view keeps its layout. */}
       {rowTaken ? null : place.expanded ? (
         <TabPicker
           files={files}
@@ -580,8 +567,7 @@ export function SidePanel({
             "onExpand" in place.corner
               ? "[--end:--spacing(23)]"
               : "[--end:--spacing(14)]",
-            // Cut where the corner buttons start while the panel slides in (index.css's --slide): they hold their
-            // place, and the tabs riding in with the edge never pass under them.
+            // Clipped where the corner buttons start while sliding in (--slide), so tabs never pass under them.
             "[clip-path:inset(-8px_calc(var(--slide)*100%+var(--end))_-8px_-8px)]"
           )}
         >

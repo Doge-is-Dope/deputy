@@ -1,7 +1,5 @@
-"""Normalize key combos and reject restricted agent input.
-
-Backends and the deny list use the same normalized names, so alternate spellings
-cannot bypass the check."""
+"""Normalizes key combos and rejects restricted agent input. Backends and the deny list share the normalized names, so
+alternate spellings can't bypass the check."""
 
 import re
 
@@ -56,8 +54,8 @@ PUNCTUATION = {
 
 MODIFIERS = {"ctrl", "alt", "shift", "win"}
 
-# Combos that can end the session the agent works in: the security screen (sign out, lock) and the power user menu
-# (shut down, sign out). Apps and scripts are allowed: the Run dialog, Command Prompt and PowerShell are not here.
+# Combos that can end the agent's session: the security screen and the power user menu. The Run dialog, Command Prompt
+# and PowerShell stay allowed.
 BLOCKED = {
     frozenset({"win", "x"}): "the power user menu",
     frozenset({"ctrl", "alt", "delete"}): "the security screen",

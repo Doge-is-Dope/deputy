@@ -7,9 +7,9 @@ import httpx
 
 from computer_use.sandbox import CodeRunnerError, RunOutput, Status
 
-# How long a status read stands, so the settings page, which asks every second or two, does not ask the runner as often.
+# How long a status read is reused; the settings page asks every second or two.
 STATUS_SECONDS = 30.0
-# How long to wait for the runner to answer anything but a command, which waits as long as the command may run.
+# Wait for any answer but a command's, which may also take as long as the command may run.
 REQUEST_SECONDS = 10.0
 
 
@@ -22,7 +22,7 @@ class HttpCodeRunner:
             transport = transport or httpx.AsyncHTTPTransport(uds=url.removeprefix("unix://"))
         self._client = httpx.AsyncClient(base_url=base, transport=transport, timeout=REQUEST_SECONDS)
         self._status: tuple[float, Status] | None = None
-        self._probe: asyncio.Future[Status] | None = None  # the status read under way, shared by all who ask meanwhile
+        self._probe: asyncio.Future[Status] | None = None  # the status read in progress, shared
 
     async def status(self) -> Status:
         if self._status is not None and time.monotonic() - self._status[0] < STATUS_SECONDS:
@@ -41,8 +41,7 @@ class HttpCodeRunner:
         return status
 
     async def run(self, thread: str, task: str, script: str, seconds: float) -> RunOutput:
-        """Run a script for a task with bash in the conversation's folder. A task stopped meanwhile stops its command
-        too, and only its own."""
+        """Runs a task's bash script in the conversation's folder. Cancelling the task stops only its command."""
         try:
             body = await self._request(
                 "POST", "/run", {"thread": thread, "task": task, "script": script, "seconds": seconds},
@@ -57,22 +56,20 @@ class HttpCodeRunner:
         body = await self._request("POST", "/write", {"thread": thread, "path": path, "content": content})
         return f"Wrote {body['path']} ({body['bytes']} bytes)."
 
-    async def has(self, thread: str, path: str, source: str | None = None) -> bool:
+    async def has(self, thread: str, path: str) -> bool:
         try:
-            response = await self._client.head("/files", params={"thread": thread, "path": path,
-                                                               **({"source": source} if source else {})})
+            response = await self._client.head("/files", params={"thread": thread, "path": path})
         except httpx.HTTPError as error:
             raise CodeRunnerError(f"{type(error).__name__}: {error}") from error
         return response.status_code == 200
 
-    async def put(self, thread: str, path: str, data: bytes, source: str | None = None) -> bool:
-        params = {"thread": thread, "path": path, **({"source": source} if source else {})}
-        return (await self._request("PUT", "/files", params=params, content=data))["written"]
+    async def put(self, thread: str, path: str, data: bytes) -> None:
+        await self._request("PUT", "/files", params={"thread": thread, "path": path}, content=data)
 
     async def stop(self, task: str) -> None:
         try:
             await self._request("POST", "/stop", {"task": task})
-        except CodeRunnerError:  # nothing more to do: it stops itself once the command's time is up
+        except CodeRunnerError:  # the command stops on its own when its time is up
             pass
 
     async def delete(self, thread: str) -> None:

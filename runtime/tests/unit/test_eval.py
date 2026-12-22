@@ -4,6 +4,7 @@ import copy
 import importlib.util
 import json
 import re
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -439,20 +440,54 @@ def test_a_linux_setup_runs_as_the_desktops_user_in_its_container(evaluator, mon
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr(evaluator, "desktop", lambda: {"id": "lab", "os": "linux"})
+    monkeypatch.setattr(evaluator, "linux_container", lambda on: "desk")
     monkeypatch.setattr(evaluator.subprocess, "run", run)
     steps = [{"type": "folder", "path": "ev/t"}, {"type": "file", "path": "ev/t/a.txt", "text": "你好"},
              {"type": "start", "target": "chromium", "args": ["ev/t/a.txt", "--new-window"]}]
     assert evaluator.run_setup(steps) == {"ok": True, "detail": "ok"}
     ((command, script),) = ran
-    assert command == ["docker", "exec", "-i", "-u", "desktop", evaluator.LINUX_CONTAINER, "bash", "-s"]
+    assert command == ["docker", "exec", "-i", "-u", "desktop", "desk", "bash", "-s"]
     assert 'mkdir -p "$HOME/ev"/t' in script and "setsid -f chromium \"$HOME/ev\"/t/a.txt --new-window" in script
 
 
 def test_a_linux_setup_that_fails_says_why(evaluator, monkeypatch):
     monkeypatch.setattr(evaluator, "desktop", lambda: {"id": "lab", "os": "linux"})
+    monkeypatch.setattr(evaluator, "linux_container", lambda on: "desk")
     monkeypatch.setattr(evaluator.subprocess, "run",
                         lambda *a, **k: SimpleNamespace(returncode=1, stdout="", stderr="mkdir: Permission denied"))
     assert evaluator.run_setup([{"type": "folder", "path": "ev/t"}]) == {"ok": False, "detail": "mkdir: Permission denied"}
+
+
+def test_a_linux_setup_runs_in_the_container_the_launcher_labelled_for_that_computer(evaluator, monkeypatch):
+    ran = []
+
+    def run(command, **kwargs):
+        ran.append(command)
+        return SimpleNamespace(returncode=0, stdout="c0ffee\n", stderr="")
+
+    monkeypatch.setattr(evaluator.subprocess, "run", run)
+    assert evaluator.linux_container({"id": "lab", "name": "Lab"}) == "c0ffee"
+    key = evaluator.LocalDesktops.key(evaluator.LOCAL_USER, "lab")
+    assert ran == [["docker", "ps", "--quiet", "--filter", f"label=computer-use.project={evaluator.PROJECT}",
+                    "--filter", f"label=computer-use.desktop={key}"]]
+
+
+@pytest.mark.parametrize("answer, said", [
+    (SimpleNamespace(returncode=0, stdout="", stderr=""), "Lab has no running container in"),
+    (SimpleNamespace(returncode=0, stdout="c0ffee\nbeef\n", stderr=""), r"2 containers carry Lab's label \(c0ffee, beef\)"),
+    (SimpleNamespace(returncode=1, stdout="", stderr="Cannot connect to the Docker daemon\n"),
+     "docker could not list the containers: Cannot connect to the Docker daemon"),
+    (subprocess.TimeoutExpired("docker", 30), "docker did not list the containers within 30 s"),
+])
+def test_the_eval_stops_unless_one_container_is_the_computers(evaluator, monkeypatch, answer, said):
+    def run(*args, **kwargs):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(evaluator.subprocess, "run", run)
+    with pytest.raises(SystemExit, match=said):
+        evaluator.linux_container({"id": "lab", "name": "Lab"})
 
 
 def test_closing_windows_on_linux_leaves_the_dock(evaluator):

@@ -10,9 +10,8 @@ import {
 } from "@/components/ui/tooltip"
 
 /**
- * The panel's own button, at its top right: to expand or shrink it (`pressed`), else to close it. Beside the page's
- * toggle for the panel, which keeps the window's corner (App.tsx); in the corner itself where that is out of sight (a
- * phone's sheet, full screen).
+ * The panel's button at its top right: expands or shrinks the panel (`pressed`), or else closes it. It sits beside the
+ * page's panel toggle (App.tsx), or in the corner where that toggle is out of sight (a phone's sheet, full screen).
  */
 export function CornerButton({
   label,
@@ -22,7 +21,7 @@ export function CornerButton({
   ...props
 }: Omit<ComponentProps<typeof Button>, "children" | "className"> & {
   label: string
-  pressed?: boolean // undefined: it closes
+  pressed?: boolean // undefined when the button closes the panel
   beside: boolean
   hint?: ReactNode
 }) {
@@ -37,7 +36,7 @@ export function CornerButton({
             aria-pressed={pressed}
             className={cn(
               "touch-target absolute top-1.5 z-10 transition-[background-color] duration-200 ease-(--ease-out) md:top-2",
-              // Where it ends while the panel slides in (index.css's --slide), so it never passes over the toggle.
+              // Held at its final spot while the panel slides in (index.css's --slide), so it never crosses the toggle.
               "translate-x-[calc(var(--slide)*-100cqw)]",
               "[visibility:var(--panel-corner-visibility,visible)]",
               beside ? "right-12.5 md:right-12" : "right-2.5 md:right-2"

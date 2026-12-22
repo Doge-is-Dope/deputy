@@ -1,18 +1,24 @@
-const SEND_MS = 220
+import { spring } from "@/lib/motion"
+
+// A spring that looks settled in 0.3 s and overshoots slightly. It stays up to a pixel off until 450 ms.
+const SEND_S = 0.3
+const BOUNCE = 0.2
+const SETTLE_MS = 450
 
 type Point = { x: number; y: number }
 type Box = Point & { width: number }
+type Origin = Point & { right: number } // where the draft's text starts, and where its box ends
 
 export type SentMessage = {
   thread: string
   run: string
   message: string | null // the message's id, null for the run's opening goal
-  origin: Point // where the draft's text started on screen
-  tiles: Box[] // where each of its attachments' tiles was in the composer, in the order they went
+  origin: Origin
+  tiles: Box[] // in send order
 }
 
-/** Where the text of a visible, single-line draft starts, measured before the draft clears. */
-export function messageOrigin(input: HTMLTextAreaElement): Point | null {
+/** Where a visible, single-line draft's text starts, measured before it clears. */
+export function messageOrigin(input: HTMLTextAreaElement): Origin | null {
   const rect = input.getBoundingClientRect()
   const style = getComputedStyle(input)
   const top = parseFloat(style.paddingTop)
@@ -32,10 +38,11 @@ export function messageOrigin(input: HTMLTextAreaElement): Point | null {
       parseFloat(style.borderLeftWidth) +
       parseFloat(style.paddingLeft),
     y: rect.top + parseFloat(style.borderTopWidth) + top,
+    right: rect.right - parseFloat(style.borderRightWidth),
   }
 }
 
-/** Where each attachment tile in the draft's composer is on screen, measured before the draft clears. */
+/** Measured before the draft clears. */
 export function tileOrigins(input: HTMLTextAreaElement): Box[] {
   return [...(input.form?.querySelectorAll("[data-tile]") ?? [])].map(
     (tile) => {
@@ -45,14 +52,12 @@ export function tileOrigins(input: HTMLTextAreaElement): Box[] {
   )
 }
 
-/** Move the sent bubble on screen from where the draft's text was to where it lands, as the view scrolls to
- * `scrollTo` (or stays), its fill fading in and the composer's placeholder after the text has left it; and what went
- * with it from each tile it had in the composer, growing to its size. Null, and nothing done, when the text wraps or
- * either end is out of sight. Returns what stops it. */
+/** Moves the sent bubble from the draft to where it lands on one spring, while the view scrolls to `scrollTo`. The
+ * fill narrows from the draft's box to the bubble; attachments grow from their tiles. Returns a stop function, or
+ * null without doing anything when the text wraps or either end is off screen. */
 export function moveSentMessage(
   bubble: HTMLElement,
-  origin: Point,
-  tiles: Box[],
+  { message, origin, tiles }: SentMessage,
   scroller: HTMLElement,
   dock: HTMLElement | null,
   scrollTo: (() => number) | null
@@ -62,7 +67,7 @@ export function moveSentMessage(
   const padLeft = px(style.borderLeftWidth) + px(style.paddingLeft)
   const padTop = px(style.borderTopWidth) + px(style.paddingTop)
   const box = bubble.getBoundingClientRect()
-  // Each moves from its tile's top left, scaled from there; its corners keep the tile's radius on screen.
+  // Scaled from the tile's top-left corner, keeping the tile's on-screen corner radius.
   const attached = [
     ...bubble.parentElement!.querySelectorAll<HTMLElement>("[data-sent-index]"),
   ].flatMap((element) => {
@@ -106,10 +111,6 @@ export function moveSentMessage(
     return null
 
   const input = dock?.querySelector("textarea")
-  const fill = bubble.animate([{ backgroundColor: "transparent", offset: 0 }], {
-    duration: SEND_MS,
-    easing: "ease-in-out",
-  })
   // The outgoing text still covers the first line for the first few frames.
   const hint = input?.animate(
     [
@@ -117,8 +118,23 @@ export function moveSentMessage(
       { "--send-placeholder-opacity": 0, offset: 0.18 },
       { "--send-placeholder-opacity": 1, offset: 0.58 },
     ],
-    SEND_MS
+    SEND_S * 1000
   )
+  // A message sent into a turn in progress opens its space gradually, not in one frame.
+  const row = bubble.parentElement!
+  const below: HTMLElement[] = []
+  for (
+    let next = row.nextElementSibling;
+    message && next;
+    next = next.nextElementSibling
+  )
+    below.push(next as HTMLElement)
+  const room = row.offsetHeight + px(getComputedStyle(row).marginBlockEnd)
+  // The fill reaches left to where the draft's box began, clipped to the bubble (index.css). Reaching right would
+  // scroll the view sideways.
+  const reach = Math.max(0, box.left - (origin.x - padLeft))
+  bubble.style.setProperty("--send-reach", `${reach}px`)
+  bubble.style.setProperty("--send-radius", style.borderTopRightRadius)
   for (const each of [bubble, ...attached.map((one) => one.element)])
     each.setAttribute("data-sending", "")
   for (const each of attached) each.element.style.transformOrigin = "0 0"
@@ -129,12 +145,12 @@ export function moveSentMessage(
   let frame = 0
 
   function paint(now: number) {
-    const t = Math.min(1, Math.max(0, (now - started) / SEND_MS))
-    const p = 1 - (1 - t) ** 3
+    // The bubble and its fill overshoot slightly (p). The scroll and the rows below stop at the end (q).
+    const p = spring(now - started, SEND_S, BOUNCE)
+    const q = Math.min(p, 1)
     const at = bubble.getBoundingClientRect()
     const end = scrollEnd()
-    // Where the text comes to rest on screen once the view is at `end`, read again each frame as a reply growing
-    // above it moves it.
+    // Re-read each frame, since a reply growing above moves it.
     const restX = at.left - x + padLeft
     const restY = at.top - y + padTop + scroller.scrollTop - end
     const rests = attached.map((each) => {
@@ -144,12 +160,21 @@ export function moveSentMessage(
         y: place.top - each.y + scroller.scrollTop - end,
       }
     })
-    if (scrollTo) scroller.scrollTop = startScroll + (end - startScroll) * p
+    const restRight = at.right - x
+    if (scrollTo) scroller.scrollTop = startScroll + (end - startScroll) * q
     scrolled = scroller.scrollTop
-    // On screen it eases there from the draft, whatever the scroll has done to its place meanwhile.
+    // Springs from the draft to its rest, however the scroll has moved it.
     x = (origin.x - restX) * (1 - p)
     y = (origin.y - restY) * (1 - p) + scrolled - end
     bubble.style.translate = `${x}px ${y}px`
+    // The fill's left edge follows the text. Its right edge moves from the draft's edge to the bubble's and stays.
+    bubble.style.setProperty("--send-x", `${x}px`)
+    bubble.style.setProperty(
+      "--send-right",
+      `${Math.max(0, (restRight - origin.right) * (1 - q))}px`
+    )
+    for (const each of below)
+      each.style.transform = `translateY(${-room * (1 - q)}px)`
     attached.forEach((each, index) => {
       const scale = each.scale + (1 - each.scale) * p
       each.x = (each.from.x - rests[index].x) * (1 - p)
@@ -163,10 +188,17 @@ export function moveSentMessage(
 
   function stop() {
     cancelAnimationFrame(frame)
-    fill.cancel()
     hint?.cancel()
-    bubble.style.removeProperty("translate")
+    for (const property of [
+      "translate",
+      "--send-reach",
+      "--send-radius",
+      "--send-x",
+      "--send-right",
+    ])
+      bubble.style.removeProperty(property)
     bubble.removeAttribute("data-sending")
+    for (const each of below) each.style.removeProperty("transform")
     for (const { element } of attached) {
       for (const property of [
         "translate",
@@ -180,11 +212,11 @@ export function moveSentMessage(
   }
 
   function advance(now: number) {
-    // Gone, or the user scrolled: it is where it lands at once.
+    // If the bubble is gone or the user scrolled, jump to where it lands.
     if (!bubble.isConnected || Math.abs(scroller.scrollTop - scrolled) > 1)
       return stop()
     paint(now)
-    if (now - started < SEND_MS) frame = requestAnimationFrame(advance)
+    if (now - started < SETTLE_MS) frame = requestAnimationFrame(advance)
     else stop()
   }
 

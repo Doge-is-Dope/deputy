@@ -1,27 +1,27 @@
-// Shortcuts as the keyboard has them: ⌘ on a Mac, Ctrl elsewhere.
+// Shortcuts use ⌘ on a Mac and Ctrl elsewhere.
 export const MAC = /Mac|iPhone|iPad/.test(navigator.platform)
 
 export const ENTER_KEYCAP = MAC ? "⏎" : "Enter"
 
 export const MOD_KEYCAP = MAC ? "⌘" : "Ctrl"
 
-/** A shortcut with ⌘ (Ctrl off a Mac): its key, and whether ⇧ goes with it. */
+/** With ⌘ (Ctrl off a Mac). */
 export type Shortcut = { key: string; shift?: boolean }
 
-/** As its keys read, a space between them, in the order a Mac's menus show them: "⌘ B", "⇧ ⌘ O", "Ctrl Shift O". */
+/** In a Mac menu's order: "⌘ B", "⇧ ⌘ O", "Ctrl Shift O". */
 export function shortcutLabel({ key, shift }: Shortcut) {
   const name = key.toUpperCase()
   if (MAC) return shift ? `⇧ ⌘ ${name}` : `⌘ ${name}`
   return shift ? `Ctrl Shift ${name}` : `Ctrl ${name}`
 }
 
-/** As aria-keyshortcuts names it: "Meta+Shift+O". */
+/** aria-keyshortcuts form: "Meta+Shift+O". */
 export const shortcutAria = ({ key, shift }: Shortcut) =>
   [MAC ? "Meta" : "Control", shift && "Shift", key.toUpperCase()]
     .filter(Boolean)
     .join("+")
 
-/** Whether a key press is the shortcut, and no other: ⌘ (Ctrl off a Mac), ⇧ only if it goes with it, no ⌥. */
+/** Exactly: ⇧ only if the shortcut has it, and no ⌥. */
 export const isShortcut = (
   event: KeyboardEvent,
   { key, shift = false }: Shortcut
@@ -31,7 +31,7 @@ export const isShortcut = (
   event.shiftKey === shift &&
   event.key.toLowerCase() === key.toLowerCase()
 
-/** A key that works an input method's composition (Chinese input), left to it. Safari reports the Enter that confirms
- * one with isComposing already false, but keyCode 229. */
+/** Keys for an input method (Chinese input) are left to it. Safari's confirming Enter has isComposing false but
+ * keyCode 229. */
 export const isComposing = (event: KeyboardEvent) =>
   event.isComposing || event.keyCode === 229

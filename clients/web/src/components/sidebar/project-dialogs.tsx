@@ -6,7 +6,7 @@ import { ActionDialog } from "@/components/ui/dialog"
 import { useT } from "@/lib/i18n"
 import { FolderIcon } from "@/components/icons"
 
-/** Asks a new project's name alone. Enter or 建立 makes it; an empty name makes nothing. */
+/** Asks only for the new project's name. Enter or 建立 creates it; an empty name creates nothing. */
 export function CreateProjectDialog({
   open,
   onOpenChange,
@@ -20,8 +20,7 @@ export function CreateProjectDialog({
 }) {
   const t = useT()
   const [name, setName] = useState("")
-  // The focus goes to the name as it opens, however it was opened: a click, or a conversation dropped on the new
-  // project row.
+  // Focus goes to the name field however the dialog opened, including a drop on the new-project row.
   const field = useRef<HTMLInputElement>(null)
   const create = () => {
     const given = name.split(/\s+/).join(" ").trim()
@@ -44,9 +43,7 @@ export function CreateProjectDialog({
       finalFocus={finalFocus}
       className="sm:max-w-md"
     >
-      {/* A 36px field with a folder in its own cell at the start, divided from the name, a thin ring as it
-          focuses. The divider stands inside the field's border, and
-          the folder in the middle of the space the borders leave (pl-px for the field's own on the left). */}
+      {/* The folder sits in its own cell, centered between the borders (pl-px makes up for the left border). */}
       <div className="relative">
         <span className="pointer-events-none absolute inset-y-px left-0 flex w-9 items-center justify-center border-r border-input pl-px text-muted-foreground">
           <FolderIcon className="size-4" />
@@ -68,8 +65,7 @@ export function CreateProjectDialog({
   )
 }
 
-/** Asks before a project goes with its conversations. Deleting closes it at once: the project folds shut as it goes,
- * and a notice can bring it back. */
+/** Confirms deleting a project and its conversations. It closes at once and a notice can bring the project back. */
 export function DeleteProjectDialog({
   open,
   project,

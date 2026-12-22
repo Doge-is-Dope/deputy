@@ -17,6 +17,8 @@ import {
   FolderPlusIcon,
   FolderRemoveIcon,
   PencilIcon,
+  StarIcon,
+  StarOffIcon,
   TrashIcon,
 } from "@/components/icons"
 import {
@@ -33,8 +35,8 @@ import { ConversationName } from "@/components/sidebar/conversation-name"
 import { fold } from "@/components/sidebar/motion"
 import { useRename } from "@/hooks/use-rename"
 
-/** One trailing slot, by priority: needs user, running, unread, then the menu.
- * Memoized, its callbacks taking the conversation, so a sidebar re-render skips unchanged rows. */
+/** A conversation's row. Its trailing slot shows one thing, by priority: needs the user, running, failed or unread,
+ * then the menu. Memoized, with callbacks that take the conversation, so a sidebar re-render skips unchanged rows. */
 export const ConversationItem = memo(function ConversationItem({
   conversation,
   active,
@@ -42,26 +44,30 @@ export const ConversationItem = memo(function ConversationItem({
   fresh,
   selected,
   inset = false,
+  apart = false,
   moving,
   arriving = false,
   projects,
   onDelete,
   onRename,
   onMove,
+  onStar,
   onNewProject,
 }: {
   conversation: Conversation
   inset?: boolean // in a project: name indented, highlight full width
-  moving?: "in" | "out" // just moved: its row opens here, or closes up
-  arriving?: boolean // it came with a list's next page: its row comes in where the placeholder was
+  apart?: boolean // in the starred list, so the conversation may also have a row in its project
+  moving?: "in" | "out" // just moved: the row opens here, or closes up
+  arriving?: boolean // loaded with the list's next page: the row comes in where the placeholder was
   active: boolean
-  needsYou: boolean // its run waits for the user: an approval or a takeover
+  needsYou: boolean // its run waits for an approval or a takeover
   fresh: boolean // its latest run ended since the user last saw it
   selected: boolean
   projects: Pick<Project, "id" | "name">[] // move targets
   onDelete: (conversation: Conversation) => void
   onRename: (id: string, title: string) => Promise<{ title: string } | null>
   onMove: (conversation: Conversation, project: string | null) => void
+  onStar: (conversation: Conversation, starred: boolean) => void
   onNewProject: (conversation: Conversation) => void // move it into a new project
 }) {
   const t = useT()
@@ -85,13 +91,14 @@ export const ConversationItem = memo(function ConversationItem({
         : { color: "bg-unread", label: t.sidebar.unread }
       : null
   const actionable = !active
-  // Draggable onto a project or back to the recents (AppSidebar).
+  // Draggable onto a project or the recents, but not from Starred, where a drop would show no change. Starred rows
+  // use their own id: dnd-kit keeps one entry per id, so unmounting one row would remove the other's.
   const { setNodeRef, listeners, isDragging } = useDraggable({
-    id: `conversation:${conversation.id}`,
+    id: `${apart ? "starred" : "conversation"}:${conversation.id}`,
     data: { conversation },
-    disabled: draft !== null || moving === "out",
+    disabled: draft !== null || moving === "out" || apart,
   })
-  // Moved or deleted, the row opens or closes up; the only row in a list fades.
+  // When moved or deleted, the row opens or closes up. The only row in a list fades instead.
   const item = useRef<HTMLLIElement>(null)
   useLayoutEffect(() => {
     const row = item.current
@@ -112,7 +119,7 @@ export const ConversationItem = memo(function ConversationItem({
         {...listeners}
         className={cn(
           inset ? "pl-row-nested" : "pl-row-text",
-          // Faint while its chip is carried, coming back as the chip does (HOME).
+          // Faint while its chip is dragged, and back to full as the chip returns (HOME).
           "transition-[width,height,padding,opacity]",
           isDragging && "opacity-50"
         )}
@@ -120,14 +127,13 @@ export const ConversationItem = memo(function ConversationItem({
         render={<a href={runHref(conversation.id)} />}
         onClick={() => isMobile && setOpenMobile(false)}
       >
-        {/* A long title fades out instead of an ellipsis, ending short of the trailing slot when it is filled. */}
+        {/* A long title fades out rather than ending in an ellipsis, short of the trailing slot when in use. */}
         <span
           className={cn(
-            "min-w-0 flex-1 overflow-hidden mask-[linear-gradient(to_right,#000_calc(100%-2rem),transparent)] text-clip! whitespace-nowrap",
-            (mark || active) &&
-              "mask-[linear-gradient(to_right,#000_calc(100%-3.625rem),transparent_calc(100%-2.125rem))]",
+            "min-w-0 flex-1 overflow-hidden name-fade text-clip! whitespace-nowrap",
+            (mark || active) && "name-fade-1",
             actionable &&
-              "group-hover/menu-item:mask-[linear-gradient(to_right,#000_calc(100%-3.625rem),transparent_calc(100%-2.125rem))] group-has-data-popup-open/menu-item:mask-[linear-gradient(to_right,#000_calc(100%-3.625rem),transparent_calc(100%-2.125rem))] group-has-[:focus-visible]/menu-item:mask-[linear-gradient(to_right,#000_calc(100%-3.625rem),transparent_calc(100%-2.125rem))] [@media(hover:none)]:mask-[linear-gradient(to_right,#000_calc(100%-3.625rem),transparent_calc(100%-2.125rem))]"
+              "group-hover/menu-item:name-fade-1 group-has-data-popup-open/menu-item:name-fade-1 group-has-[:focus-visible]/menu-item:name-fade-1 [@media(hover:none)]:name-fade-1"
           )}
         >
           <ConversationName
@@ -137,11 +143,11 @@ export const ConversationItem = memo(function ConversationItem({
             naming={active && name === null}
           />
         </span>
-        {/* Inside the link so its label is announced; on an idle row it gives way to the menu button. */}
+        {/* Inside the link so its label is announced. On an idle row it makes way for the menu button. */}
         {(mark || active) && (
           <span
             className={cn(
-              "pointer-events-none absolute inset-y-0 right-row-end flex w-8 items-center justify-center",
+              "pointer-events-none absolute inset-y-0 right-row-end flex w-6 items-center justify-center pointer-coarse:w-8",
               actionable &&
                 "group-hover/menu-item:opacity-0 group-has-data-popup-open/menu-item:opacity-0 group-has-[:focus-visible]/menu-item:opacity-0 [@media(hover:none)]:opacity-0"
             )}
@@ -161,7 +167,7 @@ export const ConversationItem = memo(function ConversationItem({
           </span>
         )}
       </SidebarMenuButton>
-      {/* Opaque, so the name under it does not show through as characters are deleted. */}
+      {/* Opaque, so the name underneath doesn't show through as characters are deleted. */}
       {draft !== null && (
         <NameField
           value={draft}
@@ -182,6 +188,7 @@ export const ConversationItem = memo(function ConversationItem({
           onRename={rename}
           onDelete={onDelete}
           onMove={onMove}
+          onStar={onStar}
           onNewProject={onNewProject}
         />
       )}
@@ -192,15 +199,15 @@ export const ConversationItem = memo(function ConversationItem({
 type ConversationMenuProps = {
   conversation: Conversation
   projects: Pick<Project, "id" | "name">[]
-  onRename: () => void // its name's field opens
+  onRename: () => void // opens the name field
   onDelete: (conversation: Conversation) => void
   onMove: (conversation: Conversation, project: string | null) => void
+  onStar: (conversation: Conversation, starred: boolean) => void
   onNewProject: (conversation: Conversation) => void
 }
 
-/** A row's menu: rename, move to a project or out of its own, delete. Shown on hover, keyboard focus or while open;
- * always on touch screens. Apart from the row and memoized: a drag renders every row again as it starts and ends,
- * and the menus are most of a row. */
+/** Memoized apart from the row because a drag re-renders every row as it starts and ends, and the menus are most of
+ * a row's cost. */
 const ConversationMenu = memo(function ConversationMenu(
   props: ConversationMenuProps
 ) {
@@ -209,12 +216,11 @@ const ConversationMenu = memo(function ConversationMenu(
     <DropdownMenu>
       <DropdownMenuTrigger
         aria-label={t.sidebar.more}
-        className="absolute inset-y-0 right-row-end flex w-8 items-center justify-center rounded-md text-muted-foreground outline-none group-hover/menu-item:opacity-100 group-has-[:focus-visible]/menu-item:opacity-100 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring data-popup-open:bg-sidebar-accent data-popup-open:text-sidebar-accent-foreground data-popup-open:opacity-100 [@media(hover:hover)]:opacity-0"
+        className="absolute inset-y-1 right-row-end flex w-6 items-center justify-center rounded-xs text-muted-foreground outline-none group-hover/menu-item:opacity-100 group-has-[:focus-visible]/menu-item:opacity-100 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring data-popup-open:bg-sidebar-accent data-popup-open:text-sidebar-accent-foreground data-popup-open:opacity-100 pointer-coarse:w-8 [@media(hover:hover)]:opacity-0"
       >
         <EllipsisIcon className="size-[18px]" />
       </DropdownMenuTrigger>
-      {/* Opens out over the page, not held to the narrow sidebar. No focus back to the button (finalFocus): the rename
-          input takes it. */}
+      {/* Focus doesn't return to the button (finalFocus) because the rename field takes it. */}
       <DropdownMenuContent align="start" finalFocus={false}>
         <ConversationMenuItems {...props} />
       </DropdownMenuContent>
@@ -222,13 +228,14 @@ const ConversationMenu = memo(function ConversationMenu(
   )
 })
 
-/** What a conversation's menu holds, in its row and in the page's header alike. */
+/** A conversation's menu items, shared by its row and the page header. */
 export function ConversationMenuItems({
   conversation,
   projects,
   onRename,
   onDelete,
   onMove,
+  onStar,
   onNewProject,
 }: ConversationMenuProps) {
   const t = useT()
@@ -242,7 +249,12 @@ export function ConversationMenuItems({
         <PencilIcon />
         {t.sidebar.renameConversation}
       </DropdownMenuItem>
-      {/* New project first, removal from its own last. */}
+      <DropdownMenuItem
+        onClick={() => onStar(conversation, !conversation.starred)}
+      >
+        {conversation.starred ? <StarOffIcon /> : <StarIcon />}
+        {conversation.starred ? t.sidebar.unstar : t.sidebar.star}
+      </DropdownMenuItem>
       <DropdownMenuSub>
         <DropdownMenuSubTrigger>
           <FolderIcon />

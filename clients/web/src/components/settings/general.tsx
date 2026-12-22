@@ -15,7 +15,7 @@ import {
 import { Appearance } from "@/components/settings/appearance"
 import { Row, Rows, Section } from "@/components/settings/layout"
 
-/** The interface's language, the browser's or one named in itself; then its appearance. */
+/** The interface language (the browser's, or one listed under its own name), then the appearance. */
 export function General() {
   const t = useT()
   const { language } = useLanguage()

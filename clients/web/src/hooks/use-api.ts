@@ -19,8 +19,7 @@ import { ConversationLists, type ListKind } from "@/lib/conversation-lists"
 
 const STATUS_POLL_MS = 1500
 
-/** `next`, keeping each computer's control where `current` has a newer one (a handover confirmed since that poll
- * left). */
+/** Keeps `current`'s control where newer (a handover confirmed after the poll was sent). */
 function keptControls(current: Status, next: Status): Status {
   const desktops = next.desktops.map((each) => {
     const known = current.desktops.find((other) => other.id === each.id)
@@ -31,7 +30,7 @@ function keptControls(current: Status, next: Status): Status {
   return { ...next, desktops }
 }
 
-/** The runtime's status, polled; null until the first answer, and `offline` while the API cannot be reached. */
+/** The runtime's status, polled; null until the first answer. */
 export function useStatus() {
   const [status, setStatus] = useState<Status | null>(null)
   const [offline, setOffline] = useState(false)
@@ -39,7 +38,7 @@ export function useStatus() {
   const refresh = useCallback(async () => {
     try {
       const next = await api.status()
-      // The same answer as last time keeps the same object, so a poll with nothing new draws nothing again.
+      // An unchanged answer keeps the same object, so nothing re-renders.
       setStatus((current) =>
         current && JSON.stringify(current) === JSON.stringify(next)
           ? current
@@ -67,7 +66,7 @@ export function useStatus() {
     }
   }, [refresh])
 
-  // A confirmed handover of a computer is usable immediately, even if an older poll is still in flight.
+  // A confirmed handover applies at once, even with an older poll in flight.
   const confirmControl = useCallback(
     (desktop: string, control: DesktopStatus["control"]) => {
       setStatus((current) =>
@@ -87,7 +86,6 @@ export function useStatus() {
   return { status, offline, refresh, confirmControl }
 }
 
-/** Sidebar pagination and lazy project reads. */
 export type Lists = {
   more: (kind: ListKind) => boolean
   loading: (kind: ListKind) => boolean
@@ -98,7 +96,7 @@ export type Lists = {
   arrived: ReadonlySet<string>
 }
 
-/** Project names and recents load first; a project's conversations load when it opens and stay cached. */
+/** A project's conversations load when it opens and stay cached. */
 export function useConversations(changed: string | null, running: string[]) {
   const [loader] = useState(() => new ConversationLists(api))
   const state = useSyncExternalStore(loader.subscribe, loader.get)
@@ -124,9 +122,10 @@ export function useConversations(changed: string | null, running: string[]) {
       merged([
         state.latest,
         state.beyond,
+        state.starred,
         ...[...state.pages.values()].map((page) => page.items),
       ]),
-    [state.pages, state.latest, state.beyond]
+    [state.pages, state.latest, state.beyond, state.starred]
   )
   return {
     conversations,
@@ -137,15 +136,12 @@ export function useConversations(changed: string | null, running: string[]) {
   }
 }
 
-/**
- * Loads a conversation's runs, oldest first, as it opens and whenever `changed` does. Accepts a conversation ID or any
- * of its runs' IDs. `listed` means the request has settled, including failure. Runs are null until available.
- * Failed refreshes keep previously loaded runs.
- */
+/** Oldest first, reloaded whenever `changed` does. `opened` may be any run's id. `listed`: the request settled, even
+ * by failing. A failed refresh keeps the loaded runs. */
 export function useThreadRuns(opened: string | null, changed: string | null) {
   const [loaded, setLoaded] = useState<{
     for: string
-    runs: RunSummary[] | null // null: they could not be read
+    runs: RunSummary[] | null // null when they could not be read
   } | null>(null)
   const request = useRef(0)
   const refresh = useCallback(() => {
@@ -173,7 +169,7 @@ export function useThreadRuns(opened: string | null, changed: string | null) {
   const listed = loaded?.for === opened
   const current = listed ? loaded.runs : null
   return useMemo(() => {
-    // A session (agent/session.py) is named by its first turn; each of its turns and tasks logs on its own.
+    // A session is named by its first turn; each turn and task has its own log (agent/session.py).
     const logs = new Map<string, string[]>()
     for (const each of current ?? [])
       logs.set(each.session, [...(logs.get(each.session) ?? []), each.id])

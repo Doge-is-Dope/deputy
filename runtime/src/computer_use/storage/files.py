@@ -1,9 +1,6 @@
-"""Runs as folders: data/users/<user>/runs/<id>/steps.jsonl, one event per line; a user's folder is their whole view.
-An older format's records are left unlisted until `rebuild` erases them with their runs.
-Files go to a files store, by default beside the record. The list revision is the mtime of data/users/<user>/revision,
-so processes sharing the data see each other's changes. Projects and saved desktops are
-data/users/<user>/projects.json and desktops.json, each rewritten under a lock. Records are parsed in a worker thread;
-appends stay on the event loop to keep their order."""
+"""Runs stored as folders: data/users/<user>/runs/<id>/steps.jsonl, one event per line. The user's folder also holds
+projects.json and desktops.json (each rewritten under a lock) and a `revision` file whose mtime shows other processes'
+changes. Records are parsed in a worker thread; appends stay on the event loop to keep their order."""
 
 import asyncio
 import fcntl
@@ -19,9 +16,11 @@ from pathlib import Path
 from computer_use.users import user_id
 from computer_use.files import FileStore
 from computer_use.files.local import atomic_write
-from computer_use.storage.desktops import DesktopNameTaken, DesktopSpec, Sealer, Secrets, record, secrets_of, spec_of
+from computer_use.storage.desktops import (
+    KINDS, DesktopNameTaken, DesktopSpec, Sealer, Secrets, record, secrets_of, spec_of,
+)
 from computer_use.storage import (
-    ALL, HITS, LISTED, PAGE, Conversation, Cursor, Event, Hit, Page, Project, RunFiles, RunId, RunSummary, Thread,
+    ALL, HITS, LISTED, PAGE, Conversation, Cursor, Event, Hit, Page, Project, MediaFiles, RunId, RunSummary, Thread,
     conversations_of, decode_cursor, named, page_of, project_name, said, snippet, summarize, supported,
 )
 
@@ -30,7 +29,7 @@ class FileRunStore:
     def __init__(self, data_dir: Path, files: FileStore):
         self.folder = data_dir / "users"
         self.files = files
-        self._views: dict[str, FileRuns] = {}  # one view per user, with its caches
+        self._views: dict[str, FileRuns] = {}  # per user, with its caches
 
     def of(self, user: str) -> "FileRuns":
         if user not in self._views:
@@ -41,30 +40,33 @@ class FileRunStore:
         pass
 
     async def users(self) -> list[str]:
-        """Everyone with a folder."""
+        """Every user with a folder."""
         return sorted(path.name for path in self.folder.iterdir() if path.is_dir()) if self.folder.is_dir() else []
 
     async def rebuild(self, user: str) -> tuple[int, int, int]:
-        """Erases the user's runs of an older format, which are never listed and so could never be deleted; returns the
-        counts of runs, conversations and erased runs. Records are read each time, so there is nothing to remake."""
+        """Erases the user's older-format runs, which can't be deleted otherwise, and returns counts of runs,
+        conversations and erased runs. Records are read each time, so there is nothing to rebuild."""
         view = self.of(user)
-        erased = await view._erase(await asyncio.to_thread(view._older))
+        old = await asyncio.to_thread(view._older)
+        await view._erase(old)
+        for run in old:
+            await view.erase_files(run)
         summaries = await view._scanned()
-        return len(summaries), len(conversations_of(summaries)), erased
+        return len(summaries), len(conversations_of(summaries)), len(old)
 
 
-class FileRuns(RunFiles):
+class FileRuns(MediaFiles):
     def __init__(self, folder: Path, user: str, files: FileStore):
         self.user = user
         self.folder = folder
         self.files = files
         self.root = folder / "runs"
         self.revision_path = folder / "revision"
-        # Each run's summary, keyed on its record's mtime and size.
+        # Keyed on the record's mtime and size.
         self._summaries: dict[RunId, tuple[tuple[int, int], RunSummary]] = {}
-        # The scan in progress and the revision it began at: lists asked for meanwhile share it.
+        # The scan in progress and its starting revision; lists requested meanwhile share it.
         self._scan: tuple[int, asyncio.Future[list[RunSummary]]] | None = None
-        self._last_revision = 0  # the revision last written, in ns
+        self._last_revision = 0  # last written, in ns
 
     def _folder(self, run: RunId) -> Path:
         return self.root / run
@@ -99,7 +101,7 @@ class FileRuns(RunFiles):
 
     @staticmethod
     def _first(path: Path) -> list[Event]:
-        """The record's first event, alone; none while it has no whole line."""
+        """The first event as a one-item list; empty until the first line is complete."""
         try:
             with path.open(encoding="utf-8") as file:
                 line = file.readline()
@@ -128,13 +130,12 @@ class FileRuns(RunFiles):
         return sorted((each for each in summaries if each.thread == thread), key=lambda each: (each.started, each.id))
 
     async def conversations(
-        self, project: str | None = ALL, before: Cursor | None = None, limit: int = PAGE,
+        self, project: str | None = ALL, before: Cursor | None = None, limit: int = PAGE, starred: bool | None = None,
     ) -> Page[Conversation]:
-        return page_of(conversations_of(await self._scanned()), project, before, limit)
+        return page_of(conversations_of(await self._scanned()), project, before, limit, starred)
 
     async def _scanned(self) -> list[RunSummary]:
-        """Every run's summary, from one scan for every list the page asks for at once, unless the list changed since
-        it began."""
+        """Every run's summary. Concurrent lists share one scan unless the list changed after it started."""
         revision = await self.revision()
         if self._scan is None or self._scan[0] != revision or self._scan[1].done():
             self._scan = (revision, asyncio.ensure_future(asyncio.to_thread(self._summarize)))
@@ -161,20 +162,20 @@ class FileRuns(RunFiles):
     async def delete(self, thread: Thread) -> list[RunId]:
         runs = [each.id for each in await self.runs(thread)]
         await self._erase(runs)
+        if runs:
+            await self.delete_media(thread)
         return runs
 
-    async def _erase(self, runs: list[RunId]) -> int:
+    async def _erase(self, runs: list[RunId]) -> None:
         for run in runs:
-            # Record first, then files: a crash leaves stray files, never a record naming missing ones.
+            # The record goes first, so a crash leaves stray files rather than a record naming missing ones.
             await asyncio.to_thread(shutil.rmtree, self._folder(run), ignore_errors=True)
-            await self.delete_files(run)
             self._summaries.pop(run, None)
         if runs:
             self._touch()
-        return len(runs)
 
     def _older(self) -> list[RunId]:
-        """Runs whose record is in an older format; a folder without a record (a database's run files) is not one."""
+        """Runs with an older-format record. A folder without one (an older database run's files) doesn't count."""
         paths = self.root.glob("*/steps.jsonl") if self.root.is_dir() else ()
         return [path.parent.name for path in paths if not supported(self._events(path))]
 
@@ -182,7 +183,7 @@ class FileRuns(RunFiles):
         return await asyncio.to_thread(self._search, query, limit, before and decode_cursor(before))
 
     def _search(self, query: str, limit: int, before: tuple[float, Thread] | None) -> list[Hit]:
-        """Newest first; a record whose raw text lacks the query is skipped unparsed."""
+        """Newest first. A record whose raw text lacks the query is skipped without parsing."""
         written = json.dumps(query, ensure_ascii=False)[1:-1].lower()
         summaries = self._summarize()
         runs_of: dict[Thread, list[RunId]] = {}
@@ -224,12 +225,17 @@ def _rows(path: Path) -> list[dict]:
         return []
 
 
+def _desktops(path: Path) -> list[dict]:
+    """The desktops' rows, without kinds saved by earlier versions (x11), which the next write drops."""
+    return [row for row in _rows(path) if row["kind"] in KINDS]
+
+
 def _projects(path: Path) -> list[Project]:
     return [Project(**row) for row in _rows(path)]
 
 
 async def _edit[T, R](path: Path, read: Callable[[Path], list[T]], change: Callable[[list[T]], R]) -> R:
-    """Read, edit and publish under one file lock. A waiting writer leaves the event loop free."""
+    """Reads, edits and rewrites the file under a file lock, waited for in a thread."""
     def apply() -> R:
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.with_suffix(".lock").open("a") as lock:
@@ -292,7 +298,7 @@ class FileProjectStore:
 
 
 class FileDesktopStore:
-    """A user's desktops in data/users/<user>/desktops.json, their secrets sealed."""
+    """Each user's desktops in data/users/<user>/desktops.json, with their secrets sealed."""
 
     def __init__(self, data_dir: Path, sealer: Sealer | None):
         self.users = data_dir / "users"
@@ -302,7 +308,7 @@ class FileDesktopStore:
         return self.users / user_id(user) / "desktops.json"
 
     async def list(self, user: str) -> list[DesktopSpec]:
-        return [spec_of(each) for each in _rows(self._path(user))]
+        return [spec_of(each) for each in _desktops(self._path(user))]
 
     async def get(self, user: str, id: str) -> DesktopSpec | None:
         return next((each for each in await self.list(user) if each.id == id), None)
@@ -319,10 +325,10 @@ class FileDesktopStore:
                 stored[index] = kept
             return spec_of(kept)
 
-        return await _edit(self._path(user), _rows, write)
+        return await _edit(self._path(user), _desktops, write)
 
     async def secrets(self, user: str, id: str) -> Secrets:
-        found = next((each for each in _rows(self._path(user)) if each["id"] == id), None)
+        found = next((each for each in _desktops(self._path(user)) if each["id"] == id), None)
         return secrets_of(found, user, self.sealer) if found else Secrets("", "")
 
     async def delete(self, user: str, id: str) -> bool:
@@ -332,4 +338,4 @@ class FileDesktopStore:
                 del stored[index]
             return index is not None
 
-        return await _edit(self._path(user), _rows, remove)
+        return await _edit(self._path(user), _desktops, remove)

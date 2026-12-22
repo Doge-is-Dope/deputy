@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react"
 
-/** A list of names (project ids, section names) kept in this browser under `key`; a browser that keeps nothing keeps
- * it for the visit. Set one name in or out, or the whole list. */
+/** Project ids or section names. If storage fails, it lasts for the visit. */
 export function useStoredNames(key: string) {
   const [names, setNames] = useState<string[]>(() => {
     try {
@@ -17,7 +16,7 @@ export function useStoredNames(key: string) {
     try {
       localStorage.setItem(key, JSON.stringify(names))
     } catch {
-      // Not stored: the list still holds until the page reloads.
+      // Not stored; it holds until reload.
     }
   }, [key, names])
   const put = (name: string, included: boolean) =>

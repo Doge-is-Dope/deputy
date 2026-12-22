@@ -1,8 +1,5 @@
-"""Who a request comes from: the runtime asks, never remembers.
-
-There are no sessions. Every request carries its own proof, a token or a header a sign-in proxy set, so any number of
-runtimes can serve the same users. Which proof a runtime takes is a setting (CU_AUTH). Authenticate is the gate in
-front of the API."""
+"""Identifies who each request comes from. There are no sessions: every request carries its own proof (CU_AUTH picks a
+token or a sign-in proxy's header), so any number of runtimes can serve the same users."""
 
 from starlette.datastructures import Headers
 from starlette.requests import HTTPConnection
@@ -17,11 +14,10 @@ from computer_use.config import Settings
 
 __all__ = ["Authenticate", "build_authenticator", "loopback"]
 
-# What changes nothing. Anything else a browser sends only from the page's own origin: a page elsewhere on the same
-# site (another app on localhost, a sibling subdomain) gets the cookie too, and a form or a text/plain post from it
-# needs no CORS preflight.
+# Other methods pass only from the page's own origin: a page elsewhere on the same site (another app on localhost, a
+# sibling subdomain) also gets the cookie, and its forms or text/plain posts need no CORS preflight.
 SAFE = frozenset({"GET", "HEAD", "OPTIONS"})
-OWN = frozenset({"same-origin", "none"})  # Sec-Fetch-Site: the page's own origin, or the address bar
+OWN = frozenset({"same-origin", "none"})  # Sec-Fetch-Site values for the page's own origin, or the address bar
 
 
 def build_authenticator(settings: Settings) -> Authenticator:
@@ -35,10 +31,8 @@ def build_authenticator(settings: Settings) -> Authenticator:
 
 
 class Authenticate:
-    """The gate in front of the API: a request it lets through names someone, except to the authenticator's own
-    routes; the rest get 401, saying how the page signs in. A browser's request that would change something passes
-    only from the page's own origin, and with no sign-in, any request only when it names this machine. Plain ASGI, so
-    a stream of events passes through untouched."""
+    """The gate in front of the API: requests get an identity (except to the authenticator's routes) or a 401 telling
+    the page how to sign in. Plain ASGI, so event streams pass through untouched."""
 
     def __init__(self, app: ASGIApp, authenticator: Authenticator):
         self.app = app
@@ -52,7 +46,7 @@ class Authenticate:
         if self.authenticator.login is None and not named_here(headers.get("host", "")):
             refused = {"error": "refused: with no sign-in, the runtime answers only to localhost"}
             return await JSONResponse(refused, 403)(scope, receive, send)
-        site = headers.get("sec-fetch-site")  # sent by browsers, not by the command line
+        site = headers.get("sec-fetch-site")  # browsers send it, the CLI doesn't
         if scope["method"] not in SAFE and site is not None and site not in OWN:
             return await JSONResponse({"error": "refused: sent from another site"}, 403)(scope, receive, send)
         if scope["path"] not in self.open:

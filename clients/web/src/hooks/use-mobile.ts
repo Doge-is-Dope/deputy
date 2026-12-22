@@ -3,7 +3,7 @@ import * as React from "react"
 const MOBILE_BREAKPOINT = 768
 const QUERY = `(max-width: ${MOBILE_BREAKPOINT - 1}px)`
 
-// One list for the page, made on first use: every render reads it, and making one per read is wasted work.
+// Made once, on first use: every render reads it.
 let list: MediaQueryList | undefined
 const media = () => (list ??= window.matchMedia(QUERY))
 

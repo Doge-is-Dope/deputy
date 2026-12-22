@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=LibreOffice
+Exec=open-app libreoffice libreoffice --nologo
+Icon=libreoffice-startcenter

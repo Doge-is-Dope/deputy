@@ -18,7 +18,7 @@ flock -n 9 || { echo "a session already runs in $folder" >&2; exit 1; }
 rm -f "$signin_failed" "$folder/display"
 
 # Xvfb picks a display no other session uses and writes its number. It listens on no socket file, only on the
-# container's abstract socket: /tmp/.X11-unix is shared with the Linux desktop, which must not reach this session.
+# container's abstract socket: /tmp/.X11-unix holds the links to local Linux desktops' displays (local_desktops.py).
 # Xvfb only moves the pointer once a window is mapped; xfreerdp's window always is while connected.
 # -noreset: Xvfb would otherwise reset the keymap below once its last client disconnects.
 Xvfb -displayfd 3 -screen 0 "${width}x${height}x24" -nolisten tcp -nolisten unix -noreset 3>"$folder/display.number" &

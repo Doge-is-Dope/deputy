@@ -7,36 +7,30 @@ import {
 import { reducedMotion } from "@/lib/motion"
 
 /**
- * The takeover's tint as one liquid surface, drawn on a canvas by a fragment shader: the tab (the pill's button
- * widening to the whole tab, up to the screen) and the frame (a stroke drawn on from the tab's ends both ways round
- * the screen, meeting at the top), joined by a smooth union so they always meet in a curve. With motion reduced it is
- * placed at once; where it can't be drawn, live-view.tsx shows a plain ring instead (index.css).
+ * The takeover tint as one liquid surface drawn by a fragment shader: the tab (the pill's button widening up to the
+ * screen) and the frame (a stroke from the tab's ends around the screen, meeting at the top), joined by a smooth union.
+ * Reduced motion jumps; without WebGL, live-view.tsx shows a plain ring (index.css).
  */
 
-// The timing (index.css: --ease-out, --ease-in-out). Taking over, the tab widens out of the button on the strong
-// ease-out, answering the click at once and settling into place; the frame leaves its ends as it
-// is about done and runs round both ways on the strong ease-in-out, so its two heads leave the tab gently and slow
-// into each other at the top instead of stopping dead. Returning, quicker, the tint drains back as one: the frame
-// runs back into the tab's ends, then the tab narrows into the button, on one strong ease-in-out, each for its share
-// of the way by how far it moves. So it hands over at one speed, at the moment the frame is all in, with nothing of it
-// left behind, and slows into the button. A switch midway turns back from where it got to, over the time left.
+// Timing (index.css --ease-out, --ease-in-out). Takeover: the tab widens on the ease-out, answering the click at once;
+// near its end the frame runs around on the ease-in-out, so its heads slow into each other at the top. Return drains
+// as one ease-in-out, frame then tab, each by how far it moves, so the handoff keeps one speed. A switch midway
+// reverses over the time left.
 const TAB_MS = 220
 const FRAME_DELAY_MS = 170
 const FRAME_MS = 520
 const RETURN_MS = 520
-// Where tab and frame meet, the smooth union's radius; and how much the frame's head swells while it flows (CSS px).
+// The smooth union's radius, and the frame head's swell while it flows (CSS px).
 const FUSE = 18
 const SWELL = 3
-// After a switch, keep drawing at least this long: the pill's label and button resize meanwhile (live-view.tsx).
+// Keep drawing this long after a switch: the pill's label and button resize meanwhile (live-view.tsx).
 const SETTLE_MS = 450
-// The time animation frames are given: the document timeline's, which DevTools slows along with the page's other
-// animations. A switch starts its tweens on that clock too, so the frames that draw them always reach their end.
+// The document timeline, which DevTools slows with other animations. Tweens start on the same clock as the frames
+// that draw them, so they always reach their end.
 const clock = () => Number(document.timeline.currentTime ?? performance.now())
-// The frame's centerline, which its drawing runs along: its corner radius (10 outer, less half the 11px band) and half
-// its width. The frame itself is the box round that centerline's band with rounder outer corners than the band's own,
-// less the screen: so it is no wider than the band along the sides and slims a little round each corner, as a
-// bezel's corner does, while its inside stays square against the screen. The screen's corner radius (square); the
-// pill's and the button's (index.css, live-view.tsx).
+// The centerline's corner radius (10 outer minus half the 11px band) and half width. The frame's outer corners are
+// rounder, so it slims at each corner like a bezel while its inside stays square. Then the screen's, pill's and
+// button's radii (index.css, live-view.tsx).
 const LINE_RADIUS = 4.5
 const LINE_HALF = 5.5
 const FRAME_RADIUS = 16
@@ -189,7 +183,7 @@ const context = (canvas: HTMLCanvasElement) =>
   })
 
 let drawable: boolean | undefined
-/** Whether this browser can draw the liquid takeover: WebGL, and the shaders compile. Checked once. */
+/** Whether WebGL works and the shaders compile. Checked once. */
 export function canDrawLiquid() {
   if (drawable !== undefined) return drawable
   const gl = context(document.createElement("canvas"))
@@ -198,7 +192,7 @@ export function canDrawLiquid() {
   return drawable
 }
 
-/** A computed CSS color (oklch, oklab or rgb, as browsers give it) as sRGB from 0 to 1. */
+/** A computed CSS color (oklch, oklab or rgb) as sRGB from 0 to 1. */
 function toRgb(css: string): [number, number, number] {
   const numbers = (css.match(/-?[\d.]+%?/g) ?? []).map((n) =>
     n.endsWith("%") ? parseFloat(n) / 100 : parseFloat(n)
@@ -230,7 +224,7 @@ function toRgb(css: string): [number, number, number] {
   return [r, g, bl]
 }
 
-/** A CSS cubic-bezier() as a function from time to progress, both 0 to 1: x solved by Newton's method, else halving. */
+/** Time to progress, both 0 to 1. Solves x by Newton's method or bisection. */
 function cubicBezier(css: string): (x: number) => number {
   const [x1, y1, x2, y2] = (css.match(/-?[\d.]+/g) ?? []).map(Number)
   if ([x1, y1, x2, y2].some((n) => !Number.isFinite(n))) return (x) => x
@@ -260,7 +254,6 @@ function cubicBezier(css: string): (x: number) => number {
   }
 }
 
-/** A value moving from one number to another, from a time on, for a while, on a curve. */
 type Tween = {
   from: number
   to: number
@@ -296,12 +289,12 @@ type LiquidParts = {
 }
 
 export type LiquidTakeover = {
-  /** Toward the takeover (true) or away from it. The first call, and any with motion reduced, only places it there. */
+  /** The first call, and any with reduced motion, jumps there. */
   setTarget(on: boolean): void
   dispose(): void
 }
 
-/** Draws the takeover on `canvas`, which lies over the screen and the pill; `parts` finds them, laid out as they are. */
+/** `canvas` lies over the screen and the pill; `parts` finds them in their current layout. */
 export function createLiquidTakeover(
   canvas: HTMLCanvasElement,
   parts: () => LiquidParts | null
@@ -324,9 +317,8 @@ export function createLiquidTakeover(
   const tokens = getComputedStyle(canvas)
   const easeOut = cubicBezier(tokens.getPropertyValue("--ease-out"))
   const easeInOut = cubicBezier(tokens.getPropertyValue("--ease-in-out"))
-  // Taking over, the tab, 0 (the button) to 1 (the whole tab), and the frame, 0 (at the tab's ends) to 1 (closed at
-  // the top), each on its own. Returning, both from one drain, 0 (all of it tint) to 1 (back in the button): the frame
-  // over its first `share`, the tab over the rest.
+  // Takeover: tab 0 (button) to 1 (whole tab), frame 0 (tab's ends) to 1 (closed at top), each on its own. Return:
+  // one drain from 0 (all tint) to 1, the frame over its first `share`, the tab over the rest.
   let tab = still(0)
   let run = still(0)
   let drain: { tween: Tween; share: number } | null = null
@@ -345,7 +337,7 @@ export function createLiquidTakeover(
       ? !finished(drain.tween, now)
       : !finished(tab, now) || !finished(run, now)
 
-  /** Screen, pill and button on the canvas; the frame's centerline; how far its heads run and the tab's ends move. */
+  /** Canvas boxes, the centerline, and how far the heads run and the tab's ends move. */
   function measure(laid: LiquidParts, box: DOMRect) {
     const rect = (element: Element) => {
       const r = element.getBoundingClientRect()
@@ -359,7 +351,7 @@ export function createLiquidTakeover(
     const screen = rect(laid.screen)
     const pill = rect(laid.pill)
     const button = rect(laid.button)
-    // The centerline: the frame's box (the screen's plus 10px, and 1px more below) less half the band.
+    // The screen's box plus 10px (11 below), minus half the band.
     const line = [
       screen[0] - 4.5,
       screen[1] - 4.5,
@@ -379,7 +371,7 @@ export function createLiquidTakeover(
     )
     return { screen, pill, button, line, hx, hy, total, tabEnd, tabTravel }
   }
-  // Where the frame had run to at the last frame drawn, and when: how fast it runs (its share a second) swells its head.
+  // Run and time at the last drawn frame; the speed (share per second) swells the head.
   let lastRun = 0
   let lastTime = 0
   let blank = false
@@ -393,8 +385,7 @@ export function createLiquidTakeover(
     lastRun = ran
     lastTime = now
     const laid = parts()
-    // Nothing to draw: cleared once and left at its size, so a panel resizing under it (the live view expanding)
-    // allocates no new drawing buffer each frame. It is sized again when there is something to draw.
+    // Clear once and keep the size, so a resizing panel allocates no drawing buffer each frame.
     if (!laid || (!on && grown <= 0.0005 && ran <= 0.0005)) {
       if (!blank) {
         gl.clearColor(0, 0, 0, 0)
@@ -434,7 +425,7 @@ export function createLiquidTakeover(
     gl.uniform1f(u.uGrown, grown)
     gl.uniform1f(u.uRun, ran * (total - tabEnd))
     gl.uniform1f(u.uTabEnd, tabEnd)
-    // The head swells as it runs, fully at speed, and comes to rest round as it slows into the top.
+    // Full swell at full speed; it rests round as it slows into the top.
     gl.uniform1f(u.uSwell, SWELL * Math.min(speed / 3, 1))
     gl.uniform3f(u.uColor, ...color)
     gl.drawArrays(gl.TRIANGLES, 0, 3)
@@ -456,8 +447,7 @@ export function createLiquidTakeover(
     if (!frame) draw()
   })
   resized.observe(canvas)
-  // Light or dark, from the system or from 設定, ends up on <html data-mode>, and the theme's takeover color in
-  // <html>'s style (lib/appearance.ts); full screen, the live view sets its own mode and colors.
+  // Mode is on <html data-mode> and the takeover color in its style (lib/appearance.ts); full screen sets its own.
   const recolor = () => {
     readColor()
     if (!frame) draw()
@@ -510,7 +500,6 @@ export function createLiquidTakeover(
             ease: easeInOut,
           }
         } else {
-          // Each part's share of the way by how far it moves, so the drain keeps one speed from frame to tab.
           const laid = parts()
           const measured = laid && measure(laid, canvas.getBoundingClientRect())
           const share = measured
@@ -541,9 +530,8 @@ export function createLiquidTakeover(
       theme.disconnect()
       canvas.removeEventListener("webglcontextlost", lost)
       canvas.removeEventListener("webglcontextrestored", restored)
-      // Let go of what the GPU holds for it now, not when the canvas is collected: the program, and the drawing
-      // buffer (a canvas sized 0). The context itself goes once the canvas has left the page; until then it may be
-      // drawn on again, as React in development disposes and creates anew on the same canvas.
+      // Free the program and buffer (canvas sized to 0) now, not at garbage collection. The context stays until the
+      // canvas leaves the page: React in development disposes and recreates on the same canvas.
       if (program) releaseFullCanvas(gl, program)
       program = null
       canvas.width = 0

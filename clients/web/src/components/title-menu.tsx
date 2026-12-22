@@ -5,6 +5,7 @@ import { ChevronDownIcon } from "@/components/icons"
 import { ConversationMenuItems } from "@/components/sidebar/conversation-item"
 import type { ConversationEdits } from "@/components/sidebar/app-sidebar"
 import { NameField } from "@/components/sidebar/name-field"
+import { StarButton } from "@/components/star-button"
 import { useRename } from "@/hooks/use-rename"
 import { Button, buttonVariants } from "@/components/ui/button"
 import {
@@ -17,9 +18,9 @@ import { nameOf } from "@/lib/conversations"
 import { useT } from "@/lib/i18n"
 import { projectHref } from "@/lib/route"
 
-/** The open conversation's name in the header, which opens its menu: the sidebar row's, renaming it in place here.
- * While it runs it is only its name, as its row then has no menu. After its project's name from `md` up, which goes
- * back to the project and gives up its room first; a phone shows the conversation's name alone. */
+/** The open conversation's name in the header, with its star. It opens the sidebar row's menu (none while running)
+ * but renames in place. The project's name before it links back and is cut beyond a third of the space (a quarter on
+ * a phone), so it can't push the conversation's name out of sight. */
 export function TitleMenu({
   conversation,
   project,
@@ -43,20 +44,17 @@ export function TitleMenu({
   )
   if (!conversation.project || !project) return title
   return (
-    <div className="flex min-w-0 items-center">
+    <div className="flex min-w-0 flex-1 items-center gap-2">
       <a
         href={projectHref(conversation.project)}
         className={cn(
           buttonVariants({ variant: "ghost" }),
-          "hidden min-w-0 shrink-[4] justify-start border-0 px-2 font-normal text-muted-foreground md:inline-flex"
+          "max-w-1/4 shrink-0 justify-start border-0 px-2 font-normal text-muted-foreground md:max-w-1/3"
         )}
       >
         <span className="truncate">{project}</span>
       </a>
-      <span
-        aria-hidden
-        className="hidden px-1 text-sm text-muted-foreground/60 md:inline"
-      >
+      <span aria-hidden className="text-sm text-muted-foreground/40">
         /
       </span>
       {title}
@@ -81,11 +79,11 @@ function ConversationTitle({
     onRename
   )
   const name = title ?? nameOf(conversation)
-  // The sidebar's edits as the menu opened.
+  // The sidebar's edits, captured when the menu opened.
   const [menu, setMenu] = useState<ConversationEdits | null>(null)
 
-  // As wide as the name being typed, its words where the button's were: a hidden copy of it sizes the field. The
-  // button has no border, so its words are on the 16 column of the header buttons' icons.
+  // As wide as the name being typed, with its text where the button's was: a hidden copy sizes the field. The button
+  // has no border, so its text sits on the 16px column of the header buttons' icons.
   if (draft !== null)
     return (
       <div className="relative min-w-0 text-sm font-medium">
@@ -105,40 +103,56 @@ function ConversationTitle({
         />
       </div>
     )
+  // Goes through the sidebar, so the row moves as it does from its own menu.
+  const star = (
+    <StarButton
+      starred={conversation.starred}
+      onToggle={() => edits.current?.star(conversation, !conversation.starred)}
+    />
+  )
   if (running)
-    return <h1 className="min-w-0 truncate px-2 text-sm font-medium">{name}</h1>
+    return (
+      <div className="flex min-w-0 items-center gap-2">
+        <h1 className="min-w-0 truncate px-2 text-sm font-medium">{name}</h1>
+        {star}
+      </div>
+    )
   return (
-    <DropdownMenu
-      onOpenChange={(open) => {
-        if (open) setMenu(edits.current)
-      }}
-    >
-      <h1 className="flex min-w-0">
-        <DropdownMenuTrigger
-          render={
-            <Button
-              variant="ghost"
-              className="min-w-0 shrink gap-1.5 border-0 px-2"
+    <div className="flex min-w-0 items-center gap-2">
+      <DropdownMenu
+        onOpenChange={(open) => {
+          if (open) setMenu(edits.current)
+        }}
+      >
+        <h1 className="flex min-w-0">
+          <DropdownMenuTrigger
+            render={
+              <Button
+                variant="ghost"
+                className="min-w-0 shrink gap-1.5 border-0 px-2"
+              />
+            }
+          >
+            <span className="truncate">{name}</span>
+            <ChevronDownIcon className="size-4 text-muted-foreground" />
+          </DropdownMenuTrigger>
+        </h1>
+        {/* No focus back to the button (finalFocus), since the rename field takes its place. */}
+        <DropdownMenuContent align="start" finalFocus={false}>
+          {menu && (
+            <ConversationMenuItems
+              conversation={conversation}
+              projects={menu.projects}
+              onRename={start}
+              onDelete={menu.remove}
+              onMove={menu.move}
+              onStar={menu.star}
+              onNewProject={menu.bringIn}
             />
-          }
-        >
-          <span className="truncate">{name}</span>
-          <ChevronDownIcon className="size-4 text-muted-foreground" />
-        </DropdownMenuTrigger>
-      </h1>
-      {/* No focus back to the button (finalFocus): the rename field takes its place. */}
-      <DropdownMenuContent align="start" finalFocus={false}>
-        {menu && (
-          <ConversationMenuItems
-            conversation={conversation}
-            projects={menu.projects}
-            onRename={start}
-            onDelete={menu.remove}
-            onMove={menu.move}
-            onNewProject={menu.bringIn}
-          />
-        )}
-      </DropdownMenuContent>
-    </DropdownMenu>
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {star}
+    </div>
   )
 }

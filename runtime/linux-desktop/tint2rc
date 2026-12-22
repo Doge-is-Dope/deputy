@@ -1,4 +1,4 @@
-# The dock: a translucent rounded bar at the bottom middle (the compositor draws what is behind it) with the three apps.
+# The dock: a translucent rounded bar at the bottom middle (the compositor draws what is behind it) with the four apps.
 # A click on one brings its window forward, or opens it (open-app). Windows open and maximize above it.
 # Background 1: the bar.
 rounded = 16
@@ -31,5 +31,6 @@ launcher_icon_theme_override = 1
 launcher_tooltip = 1
 startup_notifications = 0
 launcher_item_app = /usr/local/share/applications/browser.desktop
+launcher_item_app = /usr/local/share/applications/office.desktop
 launcher_item_app = /usr/local/share/applications/terminal.desktop
 launcher_item_app = /usr/local/share/applications/files.desktop

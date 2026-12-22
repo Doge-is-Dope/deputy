@@ -1,29 +1,25 @@
-// Signing in to a runtime that asks for it (runtime/src/computer_use/auth). It keeps no session: the page holds the
-// proof, a cookie with the token, or the sign-in proxy's own, and sends it with every request. What the runtime said
-// of who the page is lives here, kept up to date for the components that show it (useSession).
+// Sign-in (runtime auth). The runtime keeps no session: the page sends a token cookie or the proxy's with every
+// request. Who the page is signed in as lives here (useSession).
 
 import { store } from "@/lib/store"
 
-/** How a runtime that turned the page away wants it to sign in. */
 export type Login = "token" | "proxy"
 
-/** Who the page is signed in as (auth.base.Identity): an id safe as a key, and the name to show. */
+/** auth.base.Identity: an id safe as a key, and the name to show. */
 export type User = { id: string; name: string }
 
-/** Who the page is signed in as and how; nobody until the runtime has said, as when it could not be reached. */
+/** Nobody until the runtime has said, e.g. while it can't be reached. */
 type Session = { user: User | null; login: Login | null }
 
-// Asked no longer than this: a runtime or proxy that never answers leaves the page to say it cannot reach it.
+// So a runtime or proxy that never answers shows as unreachable.
 const WAIT = 5000
 
 const session = store<Session>({ user: null, login: null })
 let asking: Promise<Login | null> | null = null
 
-/** The session, the component showing it drawn again as it changes. */
 export const useSession = session.use
 
-/** Asks the runtime who the page is: null when it says, or cannot be reached; how to sign in when it turns the page
- * away. One question at a time. */
+/** Null when the runtime answers or can't be reached; how to sign in when it refuses. One request at a time. */
 function ask(): Promise<Login | null> {
   asking ??= fetch("/api/session", { signal: AbortSignal.timeout(WAIT) })
     .then(async (response) => {
@@ -43,23 +39,21 @@ function ask(): Promise<Login | null> {
   return asking
 }
 
-/** What every API answer tells the session: a 401 means signed out meanwhile (e.g. a new token on the runtime's
- * restart), and the page starts again, which shows how to sign in; any other answer, while the page does not know
- * who it is yet (the runtime was not up when it started), is the moment to ask. */
+/** A 401 means a sign-out meanwhile (e.g. a new token after a restart), so the page reloads. Any other response
+ * while the page doesn't know who it is (the runtime was down at load) is the moment to ask. */
 export function answered(response: Response) {
   if (response.status === 401) window.location.reload()
   else if (response.ok && !session.get().user) void ask()
 }
 
-/** Drops the token's cookie and starts again, signed out. */
+/** Drops the token cookie and reloads. */
 export async function signOut() {
   await fetch("/api/logout", { method: "POST" }).catch(() => null)
   window.location.reload()
 }
 
-/** Signs in with the token of the link the runtime printed (#token=…, which the browser never sends anywhere),
- * taking it out of the address first; then asks who the page is. Null when signed in, or
- * when the runtime cannot be reached (the page says so itself); else how to sign in. */
+/** Takes the token from the printed link (#token=…, never sent by the browser) and removes it from the address.
+ * Null when signed in or unreachable (reported elsewhere), else how to sign in. */
 export async function signIn(): Promise<Login | null> {
   const token = window.location.hash.match(/^#token=(.+)$/)?.[1]
   if (token) {

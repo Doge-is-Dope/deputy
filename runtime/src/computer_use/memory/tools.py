@@ -1,4 +1,4 @@
-"""The main agent's tools for memory: remember a rule, or forget one."""
+"""The main agent's remember and forget tools."""
 
 import time
 import uuid
@@ -14,7 +14,6 @@ FORGET = "forget"
 
 
 def memory_tools(store: MemoryStore, user: str, project: str | None, thread: str, run: str) -> list[BaseTool]:
-    """The tools for `user`'s memories, in a run of conversation `thread` in `project` (None for none)."""
 
     @tool(REMEMBER)
     async def remember(

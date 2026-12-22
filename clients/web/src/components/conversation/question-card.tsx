@@ -11,10 +11,9 @@ import { CheckIcon, QuestionIcon } from "@/components/icons"
 const ROW =
   "w-full rounded-2xl px-3.5 py-2 text-left text-sm leading-6 transition-[background-color,scale] duration-150 ease-(--ease-out) outline-none active:scale-[0.985] motion-reduce:active:scale-100 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset disabled:opacity-50 motion-reduce:transition-none"
 
-/** Options come in one after another, a beat apart. */
 const stagger = (index: number) => ({ transitionDelay: `${index * 40}ms` })
 
-/** Up and down go through the options; past the last, or Esc, back to the composer. */
+/** Moving past the last option, or Esc, returns focus to the composer. */
 function moveAmongOptions(event: KeyboardEvent<HTMLDivElement>) {
   const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0
   if (step === 0 && event.key !== "Escape") return
@@ -25,7 +24,7 @@ function moveAmongOptions(event: KeyboardEvent<HTMLDivElement>) {
   else if (step >= 0) document.getElementById("goal")?.focus()
 }
 
-/** What the main agent asked the user: choosing an option sends it as their next message; the composer answers too. */
+/** A question from the main agent. Choosing an option sends it as the user's next message. The composer answers too. */
 export function QuestionCard({
   question,
   options,
@@ -38,7 +37,7 @@ export function QuestionCard({
   options: QuestionOption[]
   multiple: boolean // several may be chosen, then sent together
   answered: boolean
-  answer: string | null // what the user answered, once known
+  answer: string | null // once known
   onReply: (text: string) => Promise<boolean> // true once it is sent
 }) {
   const t = useT()
@@ -93,7 +92,7 @@ export function QuestionCard({
                   disabled={sending}
                   onClick={() => toggle(index)}
                   onKeyDown={(event) => {
-                    // A click leaves the focus here: Enter still sends what is chosen.
+                    // A click leaves focus here, so Enter still sends the chosen options.
                     if (event.key !== "Enter" || checked.size === 0) return
                     event.preventDefault()
                     send()
@@ -105,7 +104,7 @@ export function QuestionCard({
                   )}
                 >
                   <span className="relative flex size-5 shrink-0 items-center justify-center rounded-full border border-foreground">
-                    {/* The fill spreads from the middle; the check changes as the plan's status icons do. */}
+                    {/* The fill spreads from the center, and the check swaps like the plan's status icons. */}
                     <span
                       className={cn(
                         "absolute -inset-px rounded-full bg-primary transition-[opacity,scale] ease-(--ease-out) motion-reduce:transition-none",
@@ -167,9 +166,8 @@ export function QuestionCard({
                 className={cn(
                   ROW,
                   "block",
-                  // The recommended answer in a tint of the theme's color, its label on a stronger one in grey words;
-                  // black is the primary button's alone. Another under the pointer lights fainter, so the recommended
-                  // one stays the clearest.
+                  // The recommended answer gets a theme tint, not black (kept for the primary button). Others highlight
+                  // more faintly on hover, so it stays the clearest.
                   index === 0
                     ? "bg-(--theme-accent)/8 hover:bg-(--theme-accent)/12"
                     : "hover:bg-accent/50"

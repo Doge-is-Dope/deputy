@@ -28,7 +28,7 @@ const held = (args: Args) =>
   typeof args.text === "string" && args.text ? `${args.text} + ` : ""
 const clip = (text: string, length = 80) =>
   text.length > length ? `${text.slice(0, length)}…` : text
-// Keys as a keyboard labels them: "ctrl+shift+s" as Ctrl+Shift+S, "esc" as Esc.
+// Keys as keyboards label them: "ctrl+shift+s" → Ctrl+Shift+S.
 const KEY_NAMES: Record<string, string> = {
   ctrl: "Ctrl",
   alt: "Alt",
@@ -49,8 +49,7 @@ const keys = (text: unknown) =>
     )
     .join("+")
 
-/** What a tool call did, in a few words, and an icon for it. Where on the screen is the step's screenshot's to show,
- * its target marked: coordinates mean nothing to whoever reads them. */
+/** A few words and an icon. Coordinates mean nothing to readers, so where is left to the marked screenshot. */
 export function describeAction(
   tool: string,
   args: Args,
@@ -102,7 +101,6 @@ export function describeAction(
     case "wait":
       return { icon: ClockIcon, label: say.wait(args.duration ?? 2) }
     case "computer_batch": {
-      // Several actions from one screenshot: each in its own words, in order.
       const steps = Array.isArray(args.actions) ? (args.actions as Args[]) : []
       return {
         icon: steps.length
@@ -119,14 +117,14 @@ export function describeAction(
         icon: HandIcon,
         label: say.requestTakeover(String(args.reason ?? "")),
       }
-    // A command on the Windows machine (tools/native.py), by its first line.
+    // A Windows command (tools/native.py), by its first line.
     case "run_command": {
       const first = String(args.command ?? "")
         .trim()
         .split("\n")[0]
       return { icon: TerminalIcon, label: clip(first) || tool }
     }
-    // The coding agent's (tools/coding.py): a command, by its first line, and a file it writes.
+    // The coding agent's tools (tools/coding.py).
     case "bash": {
       const first = String(args.script ?? "")
         .trim()
@@ -154,7 +152,6 @@ export function describeAction(
   }
 }
 
-// What kind of thing each tool does, for what a group of steps did.
 const KINDS: Record<string, keyof ReturnType<typeof t>["actions"]["kinds"]> = {
   left_click: "click",
   right_click: "click",
@@ -180,9 +177,7 @@ const KINDS: Record<string, keyof ReturnType<typeof t>["actions"]["kinds"]> = {
   read_blackboard: "plan",
 }
 
-/**
- * What a group of steps did, by kind, each once in the order it first came: "點擊、輸入文字、按鍵". A batch's actions count each.
- */
+/** Each kind once, in order of first appearance: "點擊、輸入文字、按鍵". Batched actions count. */
 export function describeActions(calls: { tool: string; args: Args }[]) {
   const say = t().actions
   const kinds = new Set(
@@ -201,9 +196,7 @@ function afterFirstLine(text: string) {
   return end < 0 ? "" : text.slice(end + 1)
 }
 
-/** Command output or written file for coding steps. Omit exit code 0;
- * keep nonzero codes at the start. A failed command's first line is its error, shown apart, so only what it printed
- * after follows. Other steps have no code details. */
+/** Coding steps only. Exit code 0 is omitted. A failed command's first line is its error, shown separately. */
 export function stepCode(
   tool: string,
   args: Args,
@@ -226,8 +219,7 @@ export function stepCode(
   }
 }
 
-// The units a time ago is said in, largest first, each with its length in seconds: a year of 365 days, a twelfth of
-// it a month, so 364 days is 11 months ago and not 12.
+// Largest first, in seconds. A month is a twelfth of 365 days, so 364 days is 11 months ago, not 12.
 const AGO: [Intl.RelativeTimeFormatUnit, number][] = [
   ["year", 365 * 86400],
   ["month", (365 / 12) * 86400],
@@ -237,8 +229,7 @@ const AGO: [Intl.RelativeTimeFormatUnit, number][] = [
   ["minute", 60],
 ]
 
-// Intl's formatters are slow to make, and the page formats times and amounts on every redraw: each kind is made once
-// for each language.
+// Intl formatters are slow to create and used every render, so each is made once per language.
 const made = new Map<string, unknown>()
 function formatter<T>(kind: string, make: (language: string) => T): T {
   const key = `${kind} ${locale()}`
@@ -246,7 +237,7 @@ function formatter<T>(kind: string, make: (language: string) => T): T {
   return made.get(key) as T
 }
 
-/** How long ago something happened, in its largest whole unit: just now, 5 minutes ago, yesterday, 2 weeks ago. */
+/** In the largest whole unit: just now, 5 minutes ago, yesterday. */
 export function timeAgo(seconds: number, now = Date.now() / 1000): string {
   const elapsed = now - seconds
   const unit = AGO.find(([, length]) => elapsed >= length)
@@ -257,7 +248,7 @@ export function timeAgo(seconds: number, now = Date.now() / 1000): string {
   ).format(-Math.floor(elapsed / unit[1]), unit[0])
 }
 
-/** The home page's heading for the time of day: night until 5, then morning, afternoon from 12, evening from 18. */
+/** Night until 5, then morning, afternoon from 12, evening from 18. */
 export function greeting(now = new Date()): string {
   const hour = now.getHours()
   const greetings = t().home.greeting
@@ -267,7 +258,6 @@ export function greeting(now = new Date()): string {
   return greetings.evening
 }
 
-/** When something happened, in full: the date and the time. */
 export const formatDateTime = (seconds: number) =>
   formatter(
     "date and time",
@@ -278,7 +268,6 @@ export const formatDateTime = (seconds: number) =>
       })
   ).format(seconds * 1000)
 
-/** A count, grouped as the language groups digits. */
 export const formatNumber = (count: number) =>
   formatter("number", (language) => new Intl.NumberFormat(language)).format(
     count
@@ -292,11 +281,11 @@ export function formatDuration(seconds: number, messages = t()): string {
   return messages.duration(minutes, total % 60)
 }
 
-/** A model's name from the runtime's status; one it does not offer goes by its id, without the provider. */
+/** A model the runtime doesn't offer shows its id, without the provider. */
 export const modelName = (spec: string, models: Status["models"] = []) =>
   models.find(({ id }) => id === spec)?.name ?? spec.split(":").pop() ?? spec
 
-/** An agent's name as the settings show it; one the runtime adds goes by its own. */
+/** An agent the runtime adds shows its own name. */
 export function agentName(agent: string): string {
   const say = t().settings
   const names: Record<string, string> = {
@@ -307,12 +296,11 @@ export function agentName(agent: string): string {
   return names[agent] ?? agent
 }
 
-/** A reasoning effort's name; one the interface does not name goes by its id. */
+/** An effort the interface doesn't name shows its id. */
 export const effortName = (effort: string) =>
   (t().settings.efforts as Record<string, string | undefined>)[effort] ?? effort
 
-/** US dollars: to the cent, or to a hundredth of one under a dollar; an amount that would round to nothing is under
- * that hundredth, not zero. */
+/** To the cent, or a hundredth of a cent under a dollar. What would round to zero shows as under that, not zero. */
 export function formatDollars(dollars: number): string {
   if (dollars > 0 && dollars < 0.00005) return `<${formatDollars(0.0001)}`
   const digits = dollars < 1 ? 4 : 2
@@ -329,11 +317,15 @@ export function formatDollars(dollars: number): string {
   ).format(dollars)
 }
 
-/** What a run cost, every kind of token together. */
 export const formatCost = (cost: Cost) =>
-  formatDollars(cost.input + cost.cached + cost.cache_write + cost.output)
+  formatDollars(
+    cost.input +
+      cost.cached +
+      cost.cache_write +
+      cost.output +
+      (cost.search ?? 0)
+  )
 
-/** Whether a computer is reached, and that in a few words. */
 export type Connection = { connected: boolean; label: string }
 
 export function connectionOf({
@@ -346,8 +338,7 @@ export function connectionOf({
   }
 }
 
-/** A problem to copy: E-SERVICE when the API can't be reached, E-DESKTOP when the desktop can't, or a run's ErrorCode
- * and id. */
+/** E-SERVICE when the API can't be reached, E-DESKTOP when the desktop can't, or a run's ErrorCode and id. */
 export type Problem = {
   code: "E-SERVICE" | ErrorCode
   detail: string
@@ -363,7 +354,7 @@ export function problemOf(
   return { code: "E-DESKTOP", detail: desktop.computer.detail }
 }
 
-/** What the user copies to report a problem: in English whatever the interface's language, for whoever fixes it. */
+/** Always in English, whatever the interface's language, for whoever fixes it. */
 export function problemReport(problem: Problem, since: Date): string {
   return [
     `Error: ${problem.code}`,
@@ -376,4 +367,46 @@ export function problemReport(problem: Problem, since: Date): string {
   ]
     .filter(Boolean)
     .join("\n")
+}
+
+/** A search query as read: `site:` filters move after the words, by host ("hours | example.org"). */
+export function searchedFor(query: string): string {
+  const sites: string[] = []
+  const words = query.replace(/\bsite:(\S+)/giu, (filter, site: string) => {
+    const host = hostOf(`https://${site}`)
+    if (host === null) return filter
+    if (!sites.includes(host)) sites.push(host)
+    return ""
+  })
+  if (sites.length === 0) return query
+  const rest = words
+    .replace(/\bOR\b/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim()
+  return rest ? `${rest} | ${sites.join(" · ")}` : query
+}
+
+/** A link's host without "www.", or null if it is no web address. */
+export function hostOf(url: string): string | null {
+  try {
+    const { protocol, hostname } = new URL(url)
+    return /^https?:$/u.test(protocol) && hostname
+      ? hostname.replace(/^www\./u, "")
+      : null
+  } catch {
+    return null
+  }
+}
+
+/** The site of a cited source: a link whose words are exactly its address's site ("example.org" for
+ * https://www.example.org/a), else null. Not a path, a port or an address the page linked by itself
+ * ("www.example.org"). */
+export function citedSite(words: string, url: string): string | null {
+  const host = hostOf(url)
+  return host &&
+    /^[\p{L}\p{N}.-]+$/u.test(words) &&
+    !/^www\./iu.test(words) &&
+    hostOf(`https://${words}`) === host
+    ? host
+    : null
 }

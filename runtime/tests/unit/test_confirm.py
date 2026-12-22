@@ -10,7 +10,7 @@ from computer_use.agent.review import Verdict
 from conftest import approval_file, control_file
 from conftest import BIG
 from conftest import desktop_ended, run_turn, runner_of
-from conftest import events_of, first_run, run_file, task_states
+from conftest import events_of, first_run, media_file, task_states
 from computer_use.config import RunChoices
 from computer_use.storage import MAIN
 from conftest import (
@@ -64,7 +64,7 @@ async def test_a_step_runs_only_once_the_user_approves_it(settings, computer, mo
     assert [event["type"] for event in events] == ["model", "confirm", "decision", "action", "model"]
     confirm, decision = events[1], events[2]
     assert confirm["consequence"] == "寄出週報給 bob@example.com" and confirm["args"] == {"coordinate": [1180, 92]}
-    assert run_file(settings, result.run, confirm["screenshot"]).exists()
+    assert media_file(settings, result.run, confirm["screenshot"]).exists()
     assert (decision["outcome"], decision["by"]) == ("approved", "web")
     assert not approval_file(settings).path.exists()
     assert handed_back(result)["reply"] == "Sent it."

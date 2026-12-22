@@ -1,4 +1,4 @@
-"""The main agent's task tools: hand a task over to an agent, tell it something while it runs, stop it."""
+"""The main agent's task tools: start_task, tell_task and stop_task."""
 
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
@@ -11,7 +11,7 @@ from pydantic import Field, WithJsonSchema
 from computer_use.agent.background import MAX_TASKS, Background
 from computer_use.agent.inbox import Inbox
 from computer_use.prompts import notes
-from computer_use.prompts.main import AGENT, BRIEF, COMPUTER, STEPS, TITLE, start_task
+from computer_use.prompts.main import AGENT, BRIEF, COMPUTER, FILES, STEPS, TITLE, start_task
 from computer_use.storage import MAIN
 from computer_use.tools.common import CallId, not_executed
 
@@ -22,25 +22,34 @@ RULES = "The ids of the remembered rules that apply to this task, for its agent 
 
 
 @dataclass(frozen=True)
+class TaskRequest:
+    """What start_task was given for one task."""
+
+    title: str
+    task: str
+    rules: Sequence[str] = ()  # remembered rules' ids
+    steps: Sequence[str] = ()  # plan steps' ids
+    call_id: str = ""
+    computer: str | None = None  # a saved computer's id
+    files: Sequence[str] = ()  # attached files to open on the computer, by name
+
+
+@dataclass(frozen=True)
 class TaskTool:
-    """An agent start_task hands tasks to: its name, its line in the tool's description, and what starts its task
-    (its title, the task, the ids of the rules it follows, the ids of the plan's steps it carries out, the call's id
-    and the computer it names, if any, in; the call's result out)."""
+    """An agent start_task hands tasks to; `start` returns the call's result."""
 
     agent: str
     about: str
-    start: Callable[[str, str, list[str], list[str], str, str | None], Awaitable[str | ToolMessage]]
+    start: Callable[[TaskRequest], Awaitable[str | ToolMessage]]
 
 
 def handover_tools(
     tasks: Sequence[TaskTool], background: Background, user: Inbox, *, with_rules: bool = False,
-    with_computers: bool = False,
+    with_computers: bool = False, files: Sequence[str] = (),
 ) -> list[BaseTool]:
-    """start_task, which hands work over to these agents in the background, and the tools that tell or stop it while it
-    runs."""
-    tools = [handover_tool(tasks, with_rules=with_rules, with_computers=with_computers)]
+    tools = [handover_tool(tasks, with_rules=with_rules, with_computers=with_computers, files=files)]
 
-    # Async: a plain function runs on a worker thread, and a task's inbox belongs to the loop.
+    # Async: a sync tool would run on a worker thread, but a task's inbox belongs to the event loop.
     @tool(TELL_TASK)
     async def tell_task(
         task_id: Annotated[str, Field(description="The task's id, as handing it over returned it.")],
@@ -74,20 +83,24 @@ def handover_tools(
         return notes.TASK_STOPPED_BY_YOU
 
     tools += [tell_task, stop_task]
-    for each in tools:  # a refused call reaches the main agent as a failed call, not a failed run
+    for each in tools:  # a refused call fails the call, not the run
         each.handle_tool_error = True
     return tools
 
 
-def handover_tool(tasks: Sequence[TaskTool], *, with_rules: bool, with_computers: bool = False) -> BaseTool:
-    """start_task, for these agents; `with_rules`, it also takes the ids of the remembered rules that apply, and
-    `with_computers`, the computer a computer task works on."""
+def handover_tool(
+    tasks: Sequence[TaskTool], *, with_rules: bool, with_computers: bool = False, files: Sequence[str] = (),
+) -> BaseTool:
+    """start_task, taking rule ids only `with_rules`, a computer only `with_computers`, and attached files only when
+    the conversation has `files`, by their names."""
     starts = {each.agent: each.start for each in tasks}
-    # An enum even for one agent, as for several: a single choice would come out as a const.
+    # An enum even for one agent, which would otherwise come out as a const.
     Agent = Annotated[Literal[tuple(starts)], WithJsonSchema({"type": "string", "enum": list(starts)})]
-    # Injected arguments are left out of the schema: with no rules to name, the model is not offered the argument.
+    # Injected arguments stay out of the schema, so the model isn't offered one it can't use.
     Rules = Annotated[list[str] | None, Field(description=RULES) if with_rules else InjectedToolArg]
     Computer = Annotated[str | None, Field(description=COMPUTER) if with_computers else InjectedToolArg]
+    Named = Annotated[Literal[tuple(files)], WithJsonSchema({"type": "string", "enum": list(files)})] if files else str
+    Files = Annotated[list[Named] | None, Field(description=FILES) if files else InjectedToolArg]
 
     async def hand_task(
         agent: Annotated[Agent, Field(description=AGENT)],
@@ -96,10 +109,11 @@ def handover_tool(tasks: Sequence[TaskTool], *, with_rules: bool, with_computers
         steps: Annotated[list[str] | None, Field(description=STEPS)] = None,
         rules: Rules = None,
         computer: Computer = None,
+        files: Files = None,
         *,
         call_id: CallId,
     ) -> str | ToolMessage:
-        return await starts[agent](title, task, rules or [], steps or [], call_id, computer)
+        return await starts[agent](TaskRequest(title, task, rules or (), steps or (), call_id, computer, files or ()))
 
     description = start_task(MAX_TASKS, [(each.agent, each.about) for each in tasks])
     return tool(START_TASK, description=description)(hand_task)

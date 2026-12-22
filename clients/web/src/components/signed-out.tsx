@@ -1,7 +1,7 @@
 import { useT } from "@/lib/i18n"
 import type { Login } from "@/lib/session"
 
-/** The page while the runtime turns it away: where to sign in, in a line, with nothing to fill in. */
+/** The page shown while the runtime rejects it: one line on where to sign in, with no form to fill. */
 export function SignedOut({ login }: { login: Login }) {
   const t = useT()
   return (

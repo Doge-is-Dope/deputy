@@ -5,8 +5,8 @@ import { useT } from "@/lib/i18n"
 import { signOut, useSession } from "@/lib/session"
 import { Note, Row, Rows, Section } from "@/components/settings/layout"
 
-/** Who the page is signed in as and how, as the runtime said (runtime/src/computer_use/auth); signing out where the
- * page can. Nothing here is kept: the runtime is asked each time the page starts. */
+/** Who the page is signed in as and how, as reported by the runtime (runtime/src/computer_use/auth), with sign-out
+ * where the page can. Nothing here is stored: the runtime is asked each time the page starts. */
 export function Account({ offline }: { offline: boolean }) {
   const t = useT()
   const { user, login } = useSession()
@@ -19,7 +19,7 @@ export function Account({ offline }: { offline: boolean }) {
   return (
     <Section>
       <Rows>
-        {/* Their circle as the sidebar draws it, a size up, with their name and how they signed in. */}
+        {/* The user's circle as the sidebar draws it, one size up, with their name and how they signed in. */}
         <div className="flex items-center gap-4 py-5">
           <UserAvatar id={user.id} className="size-12 shrink-0" />
           <div className="min-w-0">

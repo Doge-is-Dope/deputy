@@ -13,8 +13,7 @@ import { type Conversation } from "@/lib/api"
 import { FolderIcon } from "@/components/icons"
 import { DROP } from "@/components/sidebar/motion"
 
-// The row a dragged project is carried by (DragOverlay): its folder, shut as the project is while dragged
-// (ProjectGroup), and its name, lifted as a menu is over the page.
+// The dragged project (DragOverlay): a shut folder and its name, raised like a menu.
 export function DraggedProject({ name }: { name: string }) {
   return (
     <div className="flex h-8 items-center gap-2.5 rounded-md bg-sidebar-accent pr-2 pl-row-icon text-sm text-sidebar-accent-foreground shadow-md ring-1 ring-foreground/10 pointer-coarse:h-10">
@@ -24,9 +23,7 @@ export function DraggedProject({ name }: { name: string }) {
   )
 }
 
-// The chip a dragged conversation is carried by (DragOverlay): its name, lifted as a project's row is, but only as wide
-// as the name and beside the pointer, so the project it would go into shows under it. Faint while nothing under it
-// would take it, where a release puts it back.
+// A chip as wide as its name beside the pointer, so the project under it stays visible (DragOverlay).
 export function DraggedConversation({
   name,
   faint,
@@ -46,14 +43,12 @@ export function DraggedConversation({
   )
 }
 
-// Around what would take the conversation carried over it: a project with its conversations, the new project row, the
-// recents. Inside its edge, so no list's fold clips it.
+// The ring around the drop target under a dragged conversation. Inset, so a folding list doesn't clip it.
 export const TAKES = "rounded-md ring-[1.5px] ring-sidebar-ring ring-inset"
 
-// A conversation's chip going back to its row, released where nothing takes it: its name onto the row's name, fading
-// away as the row, left in place, comes back to full (its own transition).
 const inset = (node: Element | null) =>
   node ? parseFloat(getComputedStyle(node).paddingLeft) : 0
+// A chip nothing takes slides back onto the row's name and fades out as the row fades back in.
 export const HOME: DropAnimation = {
   ...DROP,
   sideEffects: null,
@@ -72,20 +67,15 @@ export const HOME: DropAnimation = {
   ],
 }
 
-// The conversation a drag carries; none while it is a project.
 export const carriedBy = (active: Active | null): Conversation | undefined =>
   active?.data.current?.conversation
 
-// Where the recents take a conversation dropped on them, out of its project. A project's name is trimmed, so none has
-// this one; each project takes conversations by its name.
+// Drop-target ids beside the projects' own. The leading space keeps them from matching a project id.
 export const RECENTS = " recents"
-// Where the new project row takes one: into the project made for it, named in the dialog that opens.
 export const NEW_PROJECT = " new project"
 
-// A conversation goes where the pointer is: into a project, a new one, out to the recents, or nowhere. A project takes
-// the place of the project its row's middle is within, open or shut: passing an open one, it takes its place as its
-// middle crosses that one's edge, with the list's conversations between, not once it has crossed its middle, which
-// for a long list is far up or down; the nearest, where its middle is within none, as between two.
+// A conversation goes to whatever is under the pointer. A project swaps with the one whose bounds contain its row's
+// middle, so it swaps at an open project's edge; between projects it goes to the nearest.
 export const collision: CollisionDetection = (args) => {
   if (carriedBy(args.active)) return pointerWithin(args)
   const projects = args.droppableContainers.filter(
@@ -103,7 +93,7 @@ export const collision: CollisionDetection = (args) => {
   return closestCenter({ ...args, droppableContainers: projects })
 }
 
-// A conversation's chip, its corner just under and right of the pointer.
+// Put a conversation's chip just below and right of the pointer.
 export const byPointer: Modifier = ({
   active,
   activatorEvent,
@@ -119,7 +109,6 @@ export const byPointer: Modifier = ({
   }
 }
 
-// A project dragged along the list only: up and down, and no further than its ends.
 export const alongList: Modifier = ({
   active,
   transform,

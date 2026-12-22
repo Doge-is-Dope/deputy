@@ -33,25 +33,24 @@ import { reducedMotion } from "@/lib/motion"
 import { openQuestion, samePlan, unlogged, type Plan } from "@/lib/thread"
 import { ArrowDownIcon } from "@/components/icons"
 
-// The plan's card beside the conversation: its width (w-72), its gap to the window's edge (right-2.5) and to the
-// conversation; and how wide the conversation must stay to have it there rather than over it, opened from the header.
-const PLAN_SPACE = 288 + 10 + 12
+// The plan card's width (w-72), its gap to the window edge (md:right-2; docking needs more than md) and to the
+// conversation. Below PLAN_DOCKED the card opens over the conversation from the header instead.
+const PLAN_SPACE = 288 + 8 + 12
 const PLAN_DOCKED = PLAN_SPACE + 600
 
-// Whether the run being read has a plan, room for it beside the conversation, and how many new plans were written
-// while read here.
+// Whether the run being read has a plan, whether it docks, and how many new plans were written while open here.
 export type PlanReport = { has: boolean; docked: boolean; written: number }
 
-// Within this many pixels of the end, the conversation counts as read to the end and follows new events.
+// Within this many pixels of the end, the view follows new events.
 const STICK_PX = 80
-// The run being read is the one across this line, as a share of the view's height down from its top; it is found
-// again once scrolling has paused this long, so passing over a run does not flash its plan.
+// The run being read crosses this line (a fraction of the view's height). It is rechecked once scrolling pauses, so
+// scrolling past a run doesn't flash its plan.
 const READING_LINE = 0.3
 const READ_AFTER_MS = 150
-// A message the user sends sits this far below the top of the view, as the conversation's first one does (pt-4).
+// A sent message is placed this far below the view's top, like the first message (pt-4).
 const PLACED_PX = 16
-// Where each conversation was left, so it opens there again: the first turn read, and the turn at the top of the view
-// and how far into it (null for one left at the end, which opens there). Kept while the page is, for the last few dozen.
+// Where each conversation was left: its first loaded turn, and the turn at the view's top with the offset into it
+// (null at the end). Kept in memory for the last LEFT_AT_MAX.
 const LEFT_AT = new Map<
   string,
   { first: string; at: { run: string; into: number } | null }
@@ -61,7 +60,7 @@ const LEFT_AT_MAX = 50
 const below = (element: HTMLElement) =>
   element.scrollHeight - element.scrollTop - element.clientHeight
 const atEnd = (element: HTMLElement) => below(element) < STICK_PX
-// The room still empty under a placed message: the end of the view there is not the end of what has come.
+// Empty space under a placed message. Scrolling to it isn't reaching the content's end.
 const roomLeft = (
   placed: RefObject<HTMLElement | null>,
   room: RefObject<HTMLElement | null>
@@ -78,7 +77,7 @@ function overlayScrollbars() {
   return overlay
 }
 
-/** What the composer needs of the open question: the answer it expects typed, and the answer Enter takes. */
+/** What the composer needs from the open question: the typed answer it expects, and the answer Enter takes. */
 export type AskedQuestion = {
   suggestion: string
   recommended: string | null
@@ -87,13 +86,13 @@ export type AskedQuestion = {
 
 type TurnActions = {
   onEnded: () => void
-  onOpenLive: () => void // the live view, from the screen of the step under way
-  onReply: (text: string) => Promise<boolean> // sends the user's choice as their next message
-  onAsked: (question: AskedQuestion | null) => void // the open question, for the composer
+  onOpenLive: () => void // from the current step's screenshot
+  onReply: (text: string) => Promise<boolean>
+  onAsked: (question: AskedQuestion | null) => void
 }
 
 const NO_LOGS: readonly string[] = []
-// One empty list for every turn with nothing sent to steer it: a new one each time would draw every turn again.
+// Shared, so turns without steering messages don't re-render on a new empty array.
 const NO_MESSAGES: Pending[] = []
 
 /** Where a run's stream stands, and whether any of it has arrived to show. */
@@ -119,27 +118,27 @@ function RunTurn({
   onPlan,
   ...actions
 }: TurnActions & {
-  run: string // the session's first turn, which names it
-  logs: readonly string[] // the logs of its turns and tasks the conversation's list has
-  goal: string | null // what the user sent it, from the conversation's list or as it was sent from here
+  run: string // the session's first turn, used as its id
+  logs: readonly string[] // its turns' and tasks' logs, from the conversation's list
+  goal: string | null // what the user sent, from the list or from this page
   going: boolean // the conversation's list says it has not ended
   started: boolean // started from this page just now
   status: Status | null
-  latest: boolean // the conversation's last run
+  latest: boolean
   nextAnswer: string | null // what began the next run, if it answers the question this one left open
-  answersQuestion: boolean // what began this run answers the question the last one left open
-  onTimes: (run: string, asked: number | null, sent: number | null) => void // when its open question was asked, and when what began it was sent
-  visible: boolean // the conversation is shown
+  answersQuestion: boolean
+  onTimes: (run: string, asked: number | null, sent: number | null) => void
+  visible: boolean
   takingOver: boolean // the composer asks the user to take over the desktop for this run
-  steering: Pending[] // sent to steer this session, until its log has them
+  steering: Pending[] // steering messages for this session, until its log has them
   sentMessage?: string | null
-  wake: number // changes when the runtime can be reached again, so a stream waiting to reconnect tries at once
+  wake: number // changes when the runtime is reachable again, so a stream waiting to reconnect retries at once
   onStream: (run: string, stream: TurnStream) => void
   onPlan: (run: string, plan: Plan | null, active: boolean) => void
 }) {
   const session = runningOf(status, { run })
   const active = session !== null
-  // Its logs: those listed, those the status says are at work, and the tasks its turns name before either has them.
+  // Task logs its turns name before the list or the status has them.
   const [named, setNamed] = useState<readonly string[]>(NO_LOGS)
   const known = [
     ...new Set([
@@ -150,22 +149,17 @@ function RunTurn({
       ...named,
     ]),
   ].sort()
-  const { events, phase, done, draft, final, streamed } = useSessionEvents(
-    known,
-    !active,
-    actions.onEnded,
-    wake
-  )
+  const { events, phase, done, draft, final, search, streamed } =
+    useSessionEvents(known, !active, actions.onEnded, wake)
   const recorded = events.flatMap((event) =>
     event.type === "task" && event.record && !known.includes(event.record)
       ? [event.record]
       : []
   )
-  // Read alongside from the next draw: once known, none of them is named again.
+  // Streamed from the next render. Known ones are filtered out above, so this doesn't loop.
   if (recorded.length) setNamed([...new Set([...named, ...recorded])])
-  // What the user sent, drawn before the log comes for a run under way (by the status, or by the list until the log
-  // has anything), just started here, or whose log can't be read now. A finished run's log comes at once: it waits for
-  // that.
+  // What the user sent, shown before the log for a run that is working, just started here, or unreadable for now.
+  // A finished run's log arrives at once, so it waits for that.
   const early =
     goal !== null &&
     (active ||
@@ -180,7 +174,7 @@ function RunTurn({
     [run, phase, shown, onStream]
   )
   const thread = useThread(events)
-  // Its plan once its log has come: before, none would say it has none.
+  // Report its plan only once the log has come. Before that, a null plan would wrongly say it has none.
   const logged = events.length > 0
   useEffect(() => {
     if (logged) onPlan(run, thread.plan, active)
@@ -204,7 +198,7 @@ function RunTurn({
   }, [latest, suggestion, recommended, multiple, onAsked])
   const [shot, setShot] = useState<number | null>(null)
 
-  // An earlier turn read on the way up shows once it has some; one whose read fails keeps its skeleton.
+  // An earlier turn loaded while scrolling up shows once some of it arrives. One whose load fails keeps its skeleton.
   if (visible && !latest && !shown && phase !== "retrying") return null
 
   return (
@@ -228,9 +222,10 @@ function RunTurn({
         sentMessage={sentMessage}
         draft={draft}
         answering={final}
+        search={search}
         streamed={streamed}
-        onOpenShot={(name) =>
-          setShot(thread.screenshots.findIndex((each) => each.name === name))
+        onOpenShot={(step) =>
+          setShot(thread.screenshots.findIndex((each) => each.key === step))
         }
         onOpenLive={actions.onOpenLive}
         onReply={actions.onReply}
@@ -273,19 +268,19 @@ export function RunView({
   thread: string
   runs: string[] // oldest first: each session's first turn
   logs: ReadonlyMap<string, readonly string[]> // each session's logs, by its first turn
-  goals: ReadonlyMap<string, string> // what the user sent each run, as far as it is known yet
-  going: ReadonlySet<string> // the runs the conversation's list says have not ended
-  started: string | null // the run started from this page last
+  goals: ReadonlyMap<string, string> // what the user sent each run, where known so far
+  going: ReadonlySet<string> // runs the list says have not ended
+  started: string | null // the run most recently started from this page
   sentMessage: SentMessage | null
-  listed: boolean // the list of runs has come (or failed to), so `runs` holds all the conversation's runs it knows of
+  listed: boolean // the run list has loaded (or failed), so `runs` is complete
   status: Status | null
   asking?: string | null // the run the composer asks the user to take over the desktop for
-  steering?: { run: string; messages: Pending[] } | null // what was sent to steer the session in progress
-  offline: boolean // the runtime can't be reached
+  steering?: { run: string; messages: Pending[] } | null // steering messages sent to the session in progress
+  offline: boolean
   composer: ReactNode
   planShown: boolean // the header shows the plan: beside the conversation, or opened over it
   onPlan: (plan: PlanReport) => void
-  onClosePlan: () => void // the plan opened over the conversation, closed from elsewhere
+  onClosePlan: () => void // on a press elsewhere or Escape
 }) {
   const t = useT()
   const [first, setFirst] = useState<string | null>(
@@ -294,13 +289,11 @@ export function RunView({
   const start = historyStart(runs, first)
   if (listed && runs.length > 0 && !runs.includes(first ?? ""))
     setFirst(runs[start])
-  // Before the list comes, the run opened (one just started, mostly) reads its events alongside it.
+  // Before the list arrives, show the runs already known (mostly one just started), so their events load meanwhile.
   const shownRuns = listed ? runs.slice(start) : runs
   const anchor = useRef<{ element: Element; top: number } | null>(null)
   const earlier = useRef<HTMLDivElement>(null)
-  // Each run's stream, as its turn reports it. The conversation is gone when none read is there; it can't be shown yet
-  // while none of it has arrived and a stream waits to reconnect; and once some has, a stream that dropped says so
-  // above the composer, everything shown staying where it is.
+  // Each run's stream state, as its turn reports it.
   const [streams, setStreams] = useState<Record<string, TurnStream>>({})
   const onStream = useCallback(
     (run: string, stream: TurnStream) =>
@@ -313,22 +306,20 @@ export function RunView({
     []
   )
   const states = shownRuns.map((run) => streams[run])
-  // A historical run's first event is not the end of its replay; keep the anchor until it is complete.
+  // Keep the anchor until earlier runs finish replaying, not just until their first event.
   const loadingEarlier = states
     .slice(0, -1)
     .some(
       (stream) =>
         !stream || stream.phase === "connecting" || stream.phase === "open"
     )
-  // Only the turns read so far are known: the conversation is gone when none of them is there.
+  // Only the loaded turns are known, so the conversation is missing when none of them exists.
   const missing =
     states.length > 0 && states.every((stream) => stream?.phase === "missing")
   const shown = states.some((stream) => stream?.shown)
   const retrying = states.some((stream) => stream?.phase === "retrying")
   const placeholder = missing ? "missing" : retrying && !shown ? "failed" : null
-  // Reveal once all runs have loaded to avoid showing an earlier turn alone at the bottom.
-  // Once revealed, keep the conversation visible during reconnects.
-  // A conversation just started from here has nothing to read: what the user sent shows at once.
+  // Revealed once all runs load, so an earlier turn never shows alone; a run just started here shows at once.
   const [ready, setReady] = useState(
     () => runs.length === 1 && runs[0] === started
   )
@@ -345,7 +336,6 @@ export function RunView({
     )
   )
     setReady(true)
-  // Once the runtime is back, streams waiting to reconnect try at once rather than after their wait.
   const [wake, setWake] = useState(0)
   const [wasOffline, setWasOffline] = useState(offline)
   if (wasOffline !== offline) {
@@ -355,7 +345,6 @@ export function RunView({
   const [plans, setPlans] = useState<
     Record<string, { plan: Plan | null; active: boolean }>
   >({})
-  // When each run's open question was asked, and when what began it was sent.
   const [times, setTimes] = useState<
     Record<string, { asked: number | null; sent: number | null }>
   >({})
@@ -368,17 +357,16 @@ export function RunView({
       ),
     []
   )
-  // Whether what began a run answers the question the run before it left open: sent once it was asked. Then it is drawn
-  // with the question.
+  // Whether a run's opening message was sent after the previous run's question was asked, so it shows with it.
   const answers = (run: string | undefined) => {
     if (run === undefined) return false
     const asked = times[runs[runs.indexOf(run) - 1]]?.asked
     const sent = times[run]?.sent
-    // Until its log comes, what was just sent counts as the answer: it must not show as a bubble first.
+    // Until its log arrives, a just-sent message counts as the answer, so it doesn't first show as a bubble.
     return asked != null && (sent == null || sent > asked)
   }
   const [reading, setReading] = useState<string | null>(null)
-  // Kept as it was while the same: a new copy every frame of a reply would draw the whole conversation again.
+  // Unchanged plans keep their object; a new copy each frame of a reply would re-render everything.
   const onRunPlan = useCallback(
     (run: string, plan: Plan | null, active: boolean) =>
       setPlans((current) =>
@@ -390,16 +378,15 @@ export function RunView({
       ),
     []
   )
-  // The plan of the run being read: each run's own, none for a run that wrote none (or wrote it empty).
+  // The plan of the run being read. A run that wrote none, or an empty one, has none.
   const current = reading ? plans[reading] : undefined
   const hasPlan = (current?.plan?.steps.length ?? 0) > 0
-  // The conversation's newest plan. Any plan keeps the room beside the conversation, so the words do not reflow as
-  // the plan comes and goes.
+  // If any run has a plan, the space beside the conversation stays reserved, so the text doesn't reflow.
   const newest = shownRuns.findLast(
     (run) => (plans[run]?.plan?.steps.length ?? 0) > 0
   )
   const written = newest !== undefined
-  // How many new plans were written while read here: under way, and none of their steps named as in the plan before.
+  // New plans written while open here: from an active run, sharing no step with the previous plan.
   const names = newest ? plans[newest].plan!.steps.map((s) => s.content) : []
   const [planNames, setPlanNames] = useState<string[]>([])
   const [newPlans, setNewPlans] = useState(0)
@@ -408,7 +395,7 @@ export function RunView({
     if (plans[newest!]?.active && !names.some((n) => planNames.includes(n)))
       setNewPlans(newPlans + 1)
   }
-  // The plan the card shows, kept on its way out once the run being read has none.
+  // The plan the card shows, kept during its exit once the run being read has none.
   const [kept, setKept] = useState<{
     run: string
     plan: Plan
@@ -421,7 +408,6 @@ export function RunView({
       kept.active !== current!.active)
   )
     setKept({ run: reading!, plan: current!.plan!, active: current!.active })
-  // Beside the conversation while it keeps room enough to read; otherwise opened over it from the header.
   const frame = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(0)
   useLayoutEffect(() => {
@@ -434,8 +420,7 @@ export function RunView({
     return () => observer.disconnect()
   }, [])
   const docked = width >= PLAN_DOCKED
-  // Only once the run being read has said: until then the header keeps the button as it was, so a switch between
-  // conversations with plans does not flash it.
+  // Wait for the run being read to report its plan, so switching between conversations doesn't flash the header button.
   const said = current !== undefined
   useEffect(() => {
     if (said) onPlan({ has: hasPlan, docked, written: newPlans })
@@ -443,7 +428,7 @@ export function RunView({
   const showPlan = hasPlan && planShown && width > 0
   const [planMounted, planClosing] = usePresence(showPlan, 250)
   const card = useRef<HTMLElement>(null)
-  // Opened over the conversation, it closes as a menu does: a press elsewhere, or Escape.
+  // Over the conversation, it closes like a menu: on a press elsewhere, or Escape.
   useEffect(() => {
     if (!showPlan || docked) return
     const press = (event: PointerEvent) => {
@@ -472,7 +457,7 @@ export function RunView({
   const following = useRef(true)
   const lastTop = useRef(0)
   const readLater = useRef<number | undefined>(undefined)
-  // The run across the reading line; at the end of the conversation, the last one, however little of it shows.
+  // The run crossing the reading line, or the last run when at the end.
   const read = useCallback(() => {
     const element = scroller.current
     const list = turns.current
@@ -495,20 +480,18 @@ export function RunView({
   const lastHeight = useRef(0)
   const [behind, setBehind] = useState(false)
   const lens = useLiquidGlass()
-  // The turn the user started last, its message held at the top of the view while the answer comes in under it;
-  // where the view is on its way to for it, if it is; the turns already seen, so only a new one is
-  // placed; and whether the conversation has shown yet.
+  // The turn whose message is held at the view's top while its answer comes in below; the scroll target while moving
+  // there; the turns already seen, so only a new one is placed; and whether the conversation has been shown.
   const placed = useRef<HTMLElement | null>(null)
   const placing = useRef<number | null>(null)
   const seen = useRef(new WeakSet<Element>())
   const opened = useRef(false)
-  // The bubble moving from the composer, and what stops it; the layout below, which can leave its scroll to that move.
+  // The bubble flying from the composer, and the layout effect below, which can hand its scroll to it.
   const sending = useRef<{ bubble: HTMLElement; stop: () => void } | null>(null)
   const layoutScroll = useRef<
     ((move?: HTMLElement) => (() => number) | null) | null
   >(null)
-  // Whether the conversation, and its last run, are still under way, by the status; the observer below reads them as
-  // they were last drawn.
+  // The observer below reads these as of the last render.
   const working = runs.some((run) => runningOf(status, { run }) !== null)
   const latestWorking =
     runs.length > 0 && runningOf(status, { run: runs.at(-1)! }) !== null
@@ -522,7 +505,7 @@ export function RunView({
     now.current = {
       shown: ready && placeholder === null,
       latestWorking,
-      // The last run left a question open: what comes next is its answer, which stays where it was asked.
+      // The last run answers the previous run's question, so it stays where that was asked.
       answering: times[runs.at(-2) ?? ""]?.asked != null,
       first: shownRuns[0] ?? "",
     }
@@ -557,24 +540,21 @@ export function RunView({
     return () => observer.disconnect()
   }, [ready, loadingEarlier, loadEarlier])
 
-  // New events, screenshots loading and steps folding all change the height, and so does the window: stay at the
-  // end while the user is, and notice when shorter content leaves nothing below, which scrolls nothing.
+  // Stay at the end while the user is there as the height changes.
   useLayoutEffect(() => {
     const element = scroller.current
     const inner = content.current
     const list = turns.current
     if (!element || !inner || !list || !dock.current) return
-    // Overlay scrollbars flash whenever the content resizes, as it does on every frame of steps folding away; they
-    // take no room, so index.css hides them while that happens.
+    // Overlay scrollbars flash on every resize, as while steps fold. They take no space, so index.css hides them
+    // meanwhile.
     element.toggleAttribute("data-overlay-scrollbars", overlayScrollbars())
-    // Where the view's top goes for a turn to start at the top of it.
     const topFor = (turn: HTMLElement) =>
       turn.getBoundingClientRect().top -
       inner.getBoundingClientRect().top -
       PLACED_PX
-    // The content stays tall enough for the placed turn to reach the top of the view, however little has come under
-    // it yet; a turn gone (its skeleton, once the turn came) is placed no more.
-    // Written only when it changes, so the frames of a reply streaming in lay out once.
+    // Keeps the content tall enough for the placed turn to reach the view's top. A turn that is gone (a replaced
+    // skeleton) is unplaced. Written only on change, so each frame of a streaming reply lays out once.
     const fit = () => {
       if (placed.current && !placed.current.isConnected) placed.current = null
       const height = placed.current
@@ -582,10 +562,8 @@ export function RunView({
         : ""
       if (inner.style.minHeight !== height) inner.style.minHeight = height
     }
-    // The last turn, the first time it shows: a message the user sent, their goal carried on, or the skeleton
-    // standing in for either. Not a message sent into a run at work, which comes under what it is writing. Each turn
-    // draws itself as a child of the list (its screenshots open in a portal), so only the children are read, however
-    // long the replies in them grow.
+    // The last turn the first time it shows, not a message sent into a working run. Turns are direct children of the
+    // list (screenshots open in a portal), so only the children are checked.
     const fresh = () => {
       if (!now.current.shown) return null
       const all = list.children
@@ -597,15 +575,14 @@ export function RunView({
     }
     const layout = (move?: HTMLElement) => {
       let scrollTo: (() => number) | null = null
-      // Historical replies can keep growing after their event stream ends (markdown and images).
-      // Keep the old turn in place until the user moves again, even without native scroll anchoring.
+      // Old replies can keep growing after their stream ends (markdown, images), so hold the turn in place until
+      // the user moves, even without native scroll anchoring.
       const held = anchor.current
       if (held?.element.isConnected)
         element.scrollTop += held.element.getBoundingClientRect().top - held.top
-      // It goes to the top of the view if the view was at the end, the answer coming in under it and the view
-      // holding still; and in place of the skeleton that stood in for it. A conversation opened lands at its end,
-      // unless its last run is still under way, or where it was left. Where the view was is where it last scrolled
-      // to: content that got shorter as this came may have pulled it up since.
+      // A new turn goes to the view's top if the view was at the end, and its answer comes in below. An opened
+      // conversation reopens where it was left, else at its end, or places its last turn if that run is working.
+      // "At the end" uses the last scroll position, since content that shrank meanwhile may have pulled it up.
       const sent = fresh()
       if (sent) {
         const opening = !opened.current
@@ -634,7 +611,7 @@ export function RunView({
           placed.current = sent
           following.current = false
           fit()
-          // A view already there scrolls nothing, and hears of no scroll.
+          // A view already there fires no scroll event, so it isn't marked as moving.
           const top = topFor(sent)
           const smooth = !opening && !reducedMotion()
           placing.current =
@@ -652,9 +629,8 @@ export function RunView({
         else if (!sending.current?.bubble.hasAttribute("data-sending"))
           element.scrollTop = element.scrollHeight
       }
-      // Content that got shorter can leave nothing below, which scrolls nothing. Only nothing at all: a view merely
-      // near the end would be pulled down to it mid-fold. Nothing else resumes following: steps the user unfolds
-      // still sit near the end in their first frames.
+      // Shrunken content fires no scroll event. Only exactly nothing below counts: a view merely near the end would be
+      // pulled down mid-fold, since steps the user unfolds still sit near the end in their first frames.
       else if (shrank && below(element) <= 1 && !roomLeft(placed, room))
         following.current = true
       setBehind(
@@ -667,16 +643,15 @@ export function RunView({
     layoutScroll.current = layout
     const observer = new ResizeObserver(() => layout())
     observer.observe(inner)
-    // What has come, too: inside the room under a placed message it grows with the content staying as tall.
+    // The list can grow inside the space under a placed message while the content's height stays the same.
     observer.observe(list)
     observer.observe(element)
-    // The composer is part of what scrolls: a goal growing to more lines is content growing too.
+    // The composer is scrolled content, so a growing draft grows it too.
     observer.observe(dock.current)
     return () => {
       observer.disconnect()
       layoutScroll.current = null
-      // Where it is left, read while it is still laid out: the turn at the top of the view, unless it is at the end.
-      // One never opened (or set up again at once, as in development) leaves what was kept.
+      // Recorded while still laid out. A conversation never shown (or remounted in development) keeps the old entry.
       if (!opened.current) return
       LEFT_AT.delete(thread)
       const top = element.getBoundingClientRect().top
@@ -710,13 +685,12 @@ export function RunView({
     const list = turns.current
     const bubble = list?.querySelector<HTMLElement>("[data-send-bubble]")
     if (!sentMessage || !element || list?.hidden || !bubble) return
-    // The view goes where the layout would take it, in step with the bubble.
+    // The view scrolls where the layout would, in step with the bubble.
     const turn = bubble.closest<HTMLElement>("[data-turn]") ?? undefined
     const scrollTo = layoutScroll.current?.(turn) ?? null
     const stop = moveSentMessage(
       bubble,
-      sentMessage.origin,
-      sentMessage.tiles,
+      sentMessage,
       element,
       dock.current,
       scrollTo
@@ -736,11 +710,11 @@ export function RunView({
     return fadeSentMessage(bubble.parentElement!)
   }, [sentMessage])
 
-  // The user moving the view lets go of the turn held in place while earlier ones load.
+  // Releases the turn held in place while earlier ones load.
   const release = () => {
     anchor.current = null
   }
-  // A wheel or a swipe also lands a moving bubble before its next frame would scroll against it.
+  // A wheel or swipe also lands a flying bubble, before it scrolls against the user.
   const releaseScroll = () => {
     release()
     sending.current?.stop()
@@ -750,13 +724,11 @@ export function RunView({
     const element = scroller.current!
     const end = atEnd(element)
     const left = roomLeft(placed, room)
-    // Only scrolling up leaves the end. A scroll to the end that the content outgrew before it landed (steps
-    // unfolding) does not, so following carries on. The end of the room under a placed message is not the end:
-    // following starts again only once what came has outgrown it, and the room is nothing to scroll down to.
+    // Only scrolling up stops following, not a scroll to an end the content outgrew. Following resumes only once the
+    // content outgrows the empty space under a placed message.
     if (end && !left) following.current = true
     else if (element.scrollTop < lastTop.current) following.current = false
-    // On its way to a placed message the view passes what it is going to, which is not left behind; it is there
-    // once it arrives or reaches the end, or the user has scrolled the other way.
+    // The move to a placed message ends when it arrives or reaches the end, or the user scrolls back.
     if (
       placing.current !== null &&
       (end ||
@@ -783,25 +755,22 @@ export function RunView({
         onKeyDownCapture={release}
         onWheelCapture={releaseScroll}
         onTouchMoveCapture={releaseScroll}
-        // Beside the plan, the conversation keeps to the room left of it, moving over as the plan is shown or hidden.
+        // With the plan docked, the conversation slides to keep left of it.
         style={{
           paddingRight: docked && planShown && written ? PLAN_SPACE : 0,
         }}
-        // A scrollbar that takes room gets a strip kept for it, so the conversation and the composer stay put when it
-        // appears.
+        // A reserved gutter keeps content put when a space-taking scrollbar appears.
         className="flex min-h-0 flex-1 [scrollbar-gutter:stable] flex-col overflow-y-auto transition-[padding-right] duration-300 ease-(--ease-drawer) motion-reduce:transition-none"
       >
         <div
           ref={content}
-          // Work or a step the user unfolds opens downward where it is: the view stops following the end until the
-          // user is back there.
+          // Unfolded work opens downward in place, so stop following until the user is back at the end.
           onClickCapture={(event) => {
             if ((event.target as Element).closest("[aria-expanded]"))
               following.current = false
           }}
-          // Growing to fill the view and never shrinking below what it holds: the least height a placed message sets
-          // is a floor under what has come, not a box it overflows. Its px-4 is inside the width, so the words are as
-          // wide as the home's composer, whose px-4 is outside it.
+          // A placed message's min-height is a floor, not a box to overflow. The px-4 inside the max width makes the
+          // text as wide as the home page's composer, whose px-4 is outside it.
           className="mx-auto flex w-full max-w-[calc(var(--container-3xl)+2rem)] shrink-0 grow flex-col px-4 pt-4 pb-10"
         >
           {placeholder && (
@@ -827,15 +796,15 @@ export function RunView({
             </div>
           )}
           {!ready && placeholder === null && <TurnSkeleton long />}
-          {/* Mounted while a placeholder shows, so their streams keep trying, and while the conversation loads. Laid
-          out only once it is shown, which resizes it, so the view lands at the end in the frame it appears. */}
+          {/* Mounted during a placeholder or load so streams keep retrying. Laid out only once shown, which resizes it,
+          so the view lands at the end in the frame it appears. */}
           <div
             ref={turns}
             hidden={placeholder !== null || !ready}
             className="space-y-10"
           >
             {start > 0 && (
-              // Skipped while out of view, so its spinner doesn't draw a frame every vsync over the whole page.
+              // Skipped off screen, so its spinner doesn't repaint the page every frame.
               <div
                 ref={earlier}
                 className="flex h-8 items-center justify-center [content-visibility:auto]"
@@ -878,24 +847,20 @@ export function RunView({
               />
             ))}
           </div>
-          {/* The room under a placed message, as tall as the content's least height leaves it. */}
+          {/* Fills what a placed message's min-height leaves. */}
           {ready && placeholder === null && (
             <div ref={room} aria-hidden className="flex-1" />
           )}
         </div>
-        {/* The composer stays at the bottom while the conversation scrolls on under it: nothing covers the words above
-        it, they go on beneath it, dissolving toward the bottom edge so the edge cuts no line in half. It is part of
-        what scrolls, so the end of the conversation still clears it, and a conversation shorter than the view grows to
-        keep it at the bottom. */}
+        {/* Sticks to the bottom over a fade, so the edge doesn't cut a line in half. Being scrolled content, the
+        conversation's end still clears it, and a short conversation grows to keep it at the bottom. */}
         <div
           ref={dock}
           className="sticky bottom-0 mx-auto w-full max-w-[calc(var(--container-3xl)+2rem)] px-4 pb-4 before:pointer-events-none before:absolute before:inset-0 before:bg-linear-to-t before:from-background before:to-transparent"
         >
-          {/* Down to the latest while it is out of view, glass over the words it floats on, fading in and out.
-          While the agent works down there, the thinking lights pass on it in place of
-          the arrow, which comes back under the pointer. A plain button: the glass is its whole surface, with no
-          variant's to undo. Once the lens is drawn, the glass softens what is under it a touch and bends it with the
-          lens's map, through this filter, and wears the lens's light. */}
+          {/* Scroll-to-latest glass button; while the agent works it shows the wave, and the arrow on hover. A plain
+          button, since the glass is its whole surface. Once the lens map is drawn, this filter blurs and bends what is
+          under the glass. */}
           {lens && (
             <svg aria-hidden width={0} height={0} className="absolute">
               <filter
@@ -958,8 +923,8 @@ export function RunView({
               })
             }
           >
-            {/* What it shows, the wave or the arrow under the pointer, is kept through the fade out: it turns invisible,
-            and stops taking the pointer, only once faded. The wave is still while hidden. */}
+            {/* The icon stays through the fade out; the button turns invisible only once faded. The wave pauses while
+            hidden. */}
             {working && (
               <span
                 aria-hidden
@@ -980,8 +945,7 @@ export function RunView({
               )}
             />
           </button>
-          {/* Shown only once it has been down a second, so a stream that comes straight back never flashes it. On its
-          own ground, since the words run on under the composer. */}
+          {/* Delayed a second, so a quick reconnect never flashes it. */}
           {retrying && shown && (
             <p
               role="status"
@@ -993,9 +957,8 @@ export function RunView({
           {!missing && composer}
         </div>
       </div>
-      {/* The plan, at the top right where the work never moves it: beside the conversation,
-        or over it like a menu when there is no room. It grows out of that corner and back into it, coming a moment after
-        the conversation starts to make room for it, so it does not cover what is still moving out of its way. */}
+      {/* Top right, where the work never moves it. It grows from that corner a moment after the conversation starts
+        making room, so it doesn't cover content still moving away. */}
       {planMounted && kept && (
         <aside
           ref={card}
@@ -1009,7 +972,7 @@ export function RunView({
           )}
         >
           <p className="pb-1 text-sm text-muted-foreground">{t.run.plan}</p>
-          {/* Another run's plan comes in whole, fading in, rather than as its steps changing one by one. */}
+          {/* Another run's plan fades in whole, not step by step. */}
           <div
             key={kept.run}
             className="transition-opacity duration-150 ease-(--ease-out) motion-reduce:transition-none starting:opacity-0"

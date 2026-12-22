@@ -20,11 +20,17 @@ uv run --project clients/cli computer-use status [--idle]                 # who 
 uv run --project clients/cli computer-use agents                          # the agents at work, by the id stop takes
 uv run --project clients/cli computer-use stop ID                         # stop one agent; the others go on
 uv run --project clients/cli computer-use export RUN FOLDER               # save a session's records and screenshots
+uv run --project clients/cli computer-use desktops                        # the saved computers, and why one cannot connect
+uv run --project clients/cli computer-use create-desktop [--connect]      # make a Linux computer on the runtime's host
+uv run --project clients/cli computer-use connect ID                      # connect a saved computer; a created one starts
+uv run --project clients/cli computer-use disconnect ID                   # disconnect it; a created one stops, keeping its files
 ```
 
 To have `computer-use` on your path instead, run `uv tool install ./clients/cli`.
 
 Use `--max-steps N` to limit a run, `--main MODEL [EFFORT]` or `--computer MODEL [EFFORT]` to choose models, and `--no-commands` to keep the agent to the mouse and keyboard where it could also run commands on Windows. Both `run` and `resume` accept these options. `--attach` uploads each file before the message, typed by its name, as on the web page, except that pictures are not shrunk: one over 5 MB or 2048 pixels on its long side is turned away. The API defaults to `http://127.0.0.1:8000`; override it with `--api` or `CU_API_URL`.
+
+`save-desktop ID --address HOST --password` saves a remote Windows computer, reading its password from stdin; `save-desktop ID --name NAME` renames a created one. A refusal ends with the runtime's reason code, such as `(user_limit)`.
 
 `run` follows the session the message starts until it is quiet: the steps of each turn and each task as they
 happen, a line as each task ends, then the main agent's last reply (`Agent:`), how the last desktop task ended

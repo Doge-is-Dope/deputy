@@ -11,7 +11,7 @@ URL = "http://runtime.test"
 
 @pytest.fixture(autouse=True)
 def no_network(monkeypatch):
-    """The tests answer every request themselves: none opens a socket."""
+    """Fail any test that opens a socket. Tests answer every request themselves."""
 
     def refuse(*args, **kwargs):
         raise AssertionError("a test opened a socket")
@@ -20,7 +20,7 @@ def no_network(monkeypatch):
 
 
 def sse(*events: tuple) -> bytes:
-    """A stream of server-sent events: (index, data) for a line of the record, (kind, data) for a named one."""
+    """Encode server-sent events. Pass (index, data) for a record line, or (kind, data) for a named event."""
     out = [": keepalive\n\n"]
     for first, data in events:
         head = f"id: {first}\n" if isinstance(first, int) else f"event: {first}\n"
@@ -59,8 +59,7 @@ class Dropped(io.BytesIO):
 
 
 class FakeApi:
-    """Stands in for the runtime's API: answers each (method, path) with what a test set, in order, and records
-    every request it was sent."""
+    """A fake runtime API that answers each (method, path) with the test's queued responses and records requests."""
 
     def __init__(self):
         self.answers: dict[tuple[str, str], list] = {}
@@ -94,4 +93,4 @@ def api() -> FakeApi:
 
 @pytest.fixture
 def client(api) -> Client:
-    return Client(URL, send=api, token="")  # whatever CU_AUTH_TOKEN the machine has
+    return Client(URL, send=api, token="")  # ignore the machine's CU_AUTH_TOKEN

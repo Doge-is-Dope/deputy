@@ -1,9 +1,6 @@
 import type { AgentUsage, Cost, EndEvent, RunEvent, Tokens } from "@/lib/api"
 
-/**
- * One log of a session (agent/session.py): a turn of the main agent or a task it handed over, as its stream has it so
- * far, with the places of its replies the page saw being written.
- */
+/** A turn's or task's log so far (agent/session.py), with the positions of replies the page saw being written. */
 export type SessionLog = {
   id: string
   events: readonly RunEvent[]
@@ -12,13 +9,19 @@ export type SessionLog = {
 
 type Start = Extract<RunEvent, { type: "start" }>
 
-/** The cost of all of these, or null when one is not known. */
+/** Null if any is unknown. */
 function costOf(costs: (Cost | null)[]): Cost | null {
   if (costs.some((cost) => cost == null)) return null
-  const total: Cost = { input: 0, cached: 0, cache_write: 0, output: 0 }
+  const total: Cost = {
+    input: 0,
+    cached: 0,
+    cache_write: 0,
+    output: 0,
+    search: 0,
+  }
   for (const cost of costs as Cost[])
     for (const kind of Object.keys(total) as (keyof Cost)[])
-      total[kind] += cost[kind]
+      total[kind] += cost[kind] ?? 0
   return total
 }
 
@@ -29,6 +32,7 @@ function usageOf(all: Tokens[]): Tokens {
     cache_write: 0,
     output: 0,
     reasoning: 0,
+    searches: 0,
   }
   for (const tokens of all)
     for (const kind of Object.keys(total) as (keyof Tokens)[])
@@ -36,7 +40,7 @@ function usageOf(all: Tokens[]): Tokens {
   return total
 }
 
-/** Each agent's tokens with each model across the logs, in the order first used. */
+/** In the order first used. */
 function agentsOf(ends: EndEvent[]): AgentUsage[] {
   const by = new Map<string, AgentUsage[]>()
   for (const end of ends)
@@ -52,7 +56,7 @@ function agentsOf(ends: EndEvent[]): AgentUsage[] {
   }))
 }
 
-/** `last` while `now` is the same logs with the same events: what is merged from it need not be merged again. */
+/** Returns `last` while nothing changed, so the merge need not be redone. */
 export function sameLogs(
   last: readonly SessionLog[] | undefined,
   now: readonly SessionLog[]
@@ -69,12 +73,9 @@ export function sameLogs(
 }
 
 /**
- * A session's logs as the one list of events the conversation shows (lib/thread.ts), in the order they were written:
- * its first turn's start, the main agent's turns, and each task's work tagged with the task's id (`task`), between
- * the task starting and ending. A screenshot another log wrote is named "<log>/<file>" (api.screenshotUrl). The
- * session ends once it is `quiet` and every log has ended: then its last turn's end, at its last log's end, with what
- * every log used.
- * `streamed` are the places, in the list, of the replies the page saw being written.
+ * One event list in written order (lib/thread.ts), task events tagged with `task`. Another log's screenshot is named
+ * "<log>/<file>" (api.screenshotUrl). Once `quiet` with every log ended, it gets the last turn's end, timed at the
+ * last log's end, with every log's usage. `streamed`: positions of replies the page saw being written.
  */
 export function mergeSession(
   logs: readonly SessionLog[],
@@ -86,8 +87,7 @@ export function mergeSession(
   const first = logs.find(
     (log) => (starts.get(log.id)?.kind ?? "turn") === "turn"
   )?.id
-  // The tasks the turns say started, with their logs. A task log whose turn is read along with it waits for that turn
-  // to hand it over, which places it; one read without its turn (the live view's) announces itself.
+  // A task log read with its turn waits for the hand-over to place it; one read alone (live view) announces itself.
   const turns = new Set(
     logs.flatMap((log) =>
       (starts.get(log.id)?.kind ?? "turn") === "turn" ? [log.id] : []
@@ -115,7 +115,7 @@ export function mergeSession(
   const streamed = new Set<number>()
   const ends: EndEvent[] = []
   let lastTurnEnd: EndEvent | null = null
-  let open = 0 // logs started and not ended
+  let open = 0
   for (const { log, at, event } of written) {
     const start = starts.get(log)
     const task = start?.kind === "task" ? start : null
@@ -172,7 +172,7 @@ export function mergeSession(
   if (quiet && arrived && open === 0 && lastTurnEnd !== null)
     events.push({
       ...lastTurnEnd,
-      // When its last log ended: a task the user stopped can end after the turn that handed it over.
+      // A stopped task can end after its turn.
       time: Math.max(...ends.map((end) => end.time)),
       usage: usageOf(ends.map((end) => end.usage).filter(Boolean)),
       cost: costOf(ends.map((end) => end.cost)),

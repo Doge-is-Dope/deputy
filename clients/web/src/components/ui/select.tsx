@@ -37,9 +37,8 @@ function SelectValue({ className, ...props }: SelectPrimitive.Value.Props) {
   )
 }
 
-/** The list over the trigger, the chosen item where the trigger's text is (Base UI's alignItemWithTrigger), so the
-    choice is not shown twice. Opened by keyboard or touch, or without the room, it comes
-    under the trigger instead, lined up with its end. */
+/** The list over the trigger, the selected item where the trigger's text is (alignItemWithTrigger), so the choice
+    isn't shown twice. Opened by keyboard or touch, or without room, it opens below instead, end-aligned. */
 function SelectContent({
   className,
   children,
@@ -55,7 +54,7 @@ function SelectContent({
         sideOffset={sideOffset}
         className="isolate z-50"
       >
-        {/* Over the trigger (data-side none) it only fades, as a menu in place does; from under it, it grows out. */}
+        {/* Over the trigger (data-side none) it only fades, like a menu in place. Below it, it grows out. */}
         <SelectPrimitive.Popup
           data-slot="select-content"
           className={cn(

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 
-/** A panel width the viewer chose, kept in this browser; storage that fails (private mode) keeps it for the visit. */
+/** If storage fails (private mode), it lasts for the visit. */
 export function useStoredWidth(key: string, fallback: number) {
   const [width, setWidth] = useState(() => {
     try {
@@ -15,7 +15,7 @@ export function useStoredWidth(key: string, fallback: number) {
     try {
       localStorage.setItem(key, String(width))
     } catch {
-      // Not stored; the width still holds until the page reloads.
+      // Not stored; it holds until reload.
     }
   }, [key, width])
 

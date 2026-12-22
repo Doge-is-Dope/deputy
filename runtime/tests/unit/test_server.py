@@ -5,6 +5,7 @@ import contextlib
 import fractions
 import io
 import json
+import re
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -14,7 +15,7 @@ import pytest
 from PIL import Image
 from aiortc import RTCConfiguration, RTCPeerConnection, RTCRtpCodecParameters, RTCSessionDescription, rtcrtpsender
 from av import VideoFrame
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from pydantic import SecretStr
 from pymongo import AsyncMongoClient
 from pymongo.asynchronous.collection import AsyncCollection
@@ -23,6 +24,7 @@ from pyee.asyncio import AsyncIOEventEmitter
 import computer_use.agent.main_agent as main_agent
 import computer_use.agent.title as title
 import computer_use.server as server
+from computer_use.prompts import notes
 from computer_use.prompts.computer import computers_named, desktop_busy
 from computer_use.desktop import webrtc
 from computer_use.desktop.webrtc import ScreenShare, ScreenTrack
@@ -35,9 +37,10 @@ from computer_use.config import Settings
 from computer_use.adapters import build_stores
 from computer_use.runner import Runner
 from computer_use.sandbox import CodeRunnerError
-from computer_use.storage import FORMAT, summarize
+from computer_use.storage import FORMAT, media_name, summarize
 from computer_use.users import LOCAL_USER
 from computer_use.streaming import LiveStream
+import conftest
 from conftest import TEST_DESKTOP
 from conftest import run_lock
 from conftest import BIG, OTHER, SMALL, desktops_of
@@ -106,10 +109,10 @@ async def logged(client, run: str) -> list[dict]:
     return [data for kind, data in sse((await client.get(f"/api/runs/{run}/events?full=1")).text) if kind != "done"]
 
 
-async def png(runs, run: str, name: str, size: tuple[int, int], color: str = "black") -> None:
+async def png(runs, thread: str, name: str, size: tuple[int, int], color: str = "black") -> None:
     data = io.BytesIO()
     Image.new("RGB", size, color).save(data, format="PNG")
-    await runs.put_file(run, name, data.getvalue())
+    await runs.put_media(thread, name, data.getvalue())
 
 
 async def until_idle(client) -> dict:
@@ -221,7 +224,7 @@ async def test_a_run_streams_its_events_and_shows_in_the_list(client, monkeypatc
     assert first | {"started": 0, "ended": 0} == {
         "id": run, "thread": run, "kind": "turn", "session": run, "parent": None, "goal": "open start",
         "title": SCRIPTED_TITLE, "started": 0,
-        "actions": 0, "ended": 0, "failed": False, "project": None,
+        "actions": 0, "ended": 0, "failed": False, "project": None, "starred": False,
     }
     last = [data for _, data in sse((await client.get(f"/api/runs/{listed[0]['id']}/events")).text)]
     (ended,) = [data for data in last if data.get("type") == "end"]
@@ -314,7 +317,9 @@ def jpeg(image_format: str = "JPEG") -> bytes:
 
 
 async def test_what_the_user_uploads_reaches_the_main_agent_and_comes_back_in_the_next_turn(client, monkeypatch):
-    _, main = use_script(monkeypatch, [], main=[AIMessage("The total is 42."), AIMessage("It is dated today.")])
+    read = {"id": "read1", "name": "read_attachment", "args": {"name": "收據.jpg"}, "type": "tool_call"}
+    _, main = use_script(monkeypatch, [], main=[AIMessage("The total is 42."), AIMessage("", tool_calls=[read]),
+                                                AIMessage("It is dated today.")])
     photo, pdf = jpeg(), jpeg("PDF")  # a page the model reads
     ids = [(await uploaded(client, "收據.jpg", "image/jpeg", photo)).json()["id"],
            (await uploaded(client, "報價單.pdf", "application/pdf", pdf)).json()["id"]]
@@ -336,28 +341,33 @@ async def test_what_the_user_uploads_reaches_the_main_agent_and_comes_back_in_th
             {"type": "image", "base64": base64.b64encode(photo).decode(), "mime_type": "image/jpeg", "filename": "收據.jpg"},
             {"type": "text", "text": "報價單.pdf:"},
             {"type": "file", "base64": base64.b64encode(pdf).decode(), "mime_type": "application/pdf", "filename": "報價單.pdf"}]
-    # Both turns' calls get the message as sent: the next turn reads its files back, and they are never pruned.
+    # Every call starts with the original files. A read of one already shown points back to it, so what was sent
+    # before stays the same.
     for call in main.received:
         assert next(m for m in call if isinstance(m, HumanMessage) and isinstance(m.content, list)).content == sent
+    (result,) = [m for m in main.received[-1] if isinstance(m, ToolMessage) and m.name == "read_attachment"]
+    assert result.status == "success" and result.content[1] == {"type": "text", "text": notes.shown_above("收據.jpg")}
+    media = [b for m in main.received[-1] if isinstance(m.content, list) for b in m.content if "base64" in b]
+    assert media == [sent[2], sent[4]]
     events = await logged(client, run)
-    assert [e["attachments"] for e in events if "attachments" in e] == [
-        [{"file": "main-000-message.jpg", "name": "收據.jpg"}, {"file": "main-000-message-2.pdf", "name": "報價單.pdf"}]
-    ]
+    jpg, doc = media_name(photo, "jpg"), media_name(pdf, "pdf")
+    assert [e["attachments"] for e in events if "attachments" in e] == [[{"file": jpg, "name": "收據.jpg"},
+                                                                         {"file": doc, "name": "報價單.pdf"}]]
     assert sent[2]["base64"] not in json.dumps(events, ensure_ascii=False)  # kept as files, not in the log
-    # The run keeps its own copies; the uploads it took are gone.
+    # The conversation keeps its own copies; the uploads it took are gone.
     reused = await client.post("/api/runs", json={"goal": "again", "attachments": ids[:1]})
     assert (reused.status_code, reused.json()["error"]) == (400, f"no such upload: {ids[0]}")
     assert (await client.get(f"/api/uploads/{ids[0]}")).status_code == 404
-    image = await client.get(f"/api/runs/{run}/files/main-000-message.jpg")
-    small = await client.get(f"/api/runs/{run}/files/main-000-message.jpg?w=160")
-    document = await client.get(f"/api/runs/{run}/files/main-000-message-2.pdf")
+    image = await client.get(f"/api/runs/{run}/files/{jpg}")
+    small = await client.get(f"/api/runs/{run}/files/{jpg}?w=160")
+    document = await client.get(f"/api/runs/{run}/files/{doc}")
     assert (image.status_code, image.headers["content-type"], image.content) == (200, "image/jpeg", photo)
     assert "content-disposition" not in image.headers and image.headers["x-content-type-options"] == "nosniff"
     assert (small.status_code, small.headers["content-type"]) == (200, "image/webp")
     assert (document.status_code, document.headers["content-type"], document.content) == (200, "application/pdf", pdf)
     assert document.headers["content-disposition"] == "attachment"
-    assert (await client.get(f"/api/runs/{run}/files/main-000-message-2.pdf?w=160")).status_code == 400
-    assert (await client.get(f"/api/runs/{run}/files/main-000-message-2.exe")).status_code == 404
+    assert (await client.get(f"/api/runs/{run}/files/{doc}?w=160")).status_code == 400
+    assert (await client.get(f"/api/runs/{run}/files/{doc[:-4]}.exe")).status_code == 404
 
 
 async def test_an_upload_stays_until_the_run_has_stored_the_message_it_came_with(client, monkeypatch):
@@ -402,13 +412,17 @@ async def test_uploads_that_cannot_go_are_turned_away_and_one_sent_while_the_con
     assert later.status_code == 201  # the upload waited for the conversation to be free
 
 
-async def test_a_file_only_code_opens_cannot_go_without_a_code_runner_and_waits(client):
+async def test_a_file_only_code_opens_cannot_go_without_a_code_runner_or_a_computer_and_waits(client, monkeypatch):
     sheet = (await uploaded(client, "報表.xlsx", "", b"PK\x03\x04")).json()["id"]
 
+    async def none_saved(self, user):
+        return []
+
+    monkeypatch.setattr(conftest.OneStore, "list", none_saved)
     refused = await client.post("/api/runs", json={"goal": "sum it", "attachments": [sheet]})
     kept = await client.get(f"/api/uploads/{sheet}")
 
-    assert refused.status_code == 400 and "only by the coding agent" in refused.json()["error"]
+    assert refused.status_code == 400 and "only by a coding task or on a computer" in refused.json()["error"]
     # Kept for the page as bytes to download, never shown in place.
     assert (kept.status_code, kept.headers["content-type"]) == (200, "application/octet-stream")
     assert kept.headers["content-disposition"] == "attachment"
@@ -465,10 +479,15 @@ async def test_the_command_line_names_a_project_which_is_made_once(client, monke
 
 
 async def test_deleting_a_project_erases_every_conversation_in_it(client, monkeypatch):
+    threads = []
     for goal in ("one", "two", "three"):
         use_script(monkeypatch, [AIMessage(content="Done.")])
-        assert (await client.post("/api/runs", json={"goal": goal, "project_name": "eval"})).status_code == 201
+        created = await client.post("/api/runs", json={"goal": goal, "project_name": "eval"})
+        assert created.status_code == 201
+        threads.append(created.json()["thread"])
         await until_idle(client)
+    # A starred one is listed apart from its project, yet still in it.
+    assert (await client.patch(f"/api/conversations/{threads[1]}", json={"starred": True})).status_code == 200
     use_script(monkeypatch, [AIMessage(content="Done.")])
     assert (await client.post("/api/runs", json={"goal": "kept"})).status_code == 201
     await until_idle(client)
@@ -1098,6 +1117,36 @@ async def test_moving_a_conversation_lists_it_under_another_project_or_none(clie
     assert (await client.patch(f"/api/conversations/{first}", json={})).status_code == 400
 
 
+async def test_a_starred_conversation_lists_apart_and_stays_in_its_project(client, monkeypatch):
+    project = (await client.post("/api/projects", json={"name": "報價"})).json()["id"]
+    threads = []
+    for goal in ("quote", "other"):
+        use_script(monkeypatch, [AIMessage(content="Done.")])
+        threads.append((await client.post("/api/runs", json={"goal": goal, "project": project})).json()["id"])
+        await until_idle(client)
+    use_script(monkeypatch, [AIMessage(content="Again.")])
+    await client.post("/api/runs", json={"goal": "more", "thread": threads[0]})
+    await until_idle(client)
+
+    starred = await client.patch(f"/api/conversations/{threads[0]}", json={"starred": True})
+    assert starred.status_code == 200 and starred.json() == {"thread": threads[0], "starred": True}
+    # Its first run carries the star, as it does a move.
+    last = (await logged(client, threads[0]))[-1]
+    assert (last["type"], last["starred"], last["by"]) == ("star", True, "user")
+
+    async def listed(query: str) -> list[str]:
+        return [each["id"] for each in (await client.get(f"/api/conversations?{query}")).json()["items"]]
+
+    assert await listed("starred=1") == [threads[0]]
+    assert await listed(f"project={project}&starred=0") == [threads[1]]
+    assert set(await listed(f"project={project}")) == set(threads)
+    assert (await client.get("/api/conversations?starred=yes")).status_code == 400
+    assert (await client.patch(f"/api/conversations/{threads[0]}", json={"starred": "yes"})).status_code == 400
+
+    await client.patch(f"/api/conversations/{threads[0]}", json={"starred": False})
+    assert await listed("starred=1") == []
+
+
 def test_the_users_title_stands_over_the_runtimes_whichever_came_last():
     start = {"type": "start", "v": FORMAT, "kind": "turn", "session": "s", "thread": "t1", "goal": "open start", "time": 10}
     made = {"type": "title", "text": "Opening Start", "usage": {}, "seconds": 1.2, "time": 12}
@@ -1197,7 +1246,7 @@ async def test_a_step_awaiting_approval_shows_in_the_status_and_is_answered_from
 
     (task,) = (await client.get("/api/status")).json()["running"][0]["tasks"]  # it asks from the task's log
     assert (approval["id"], approval["run"], approval["tool"], approval["consequence"]) == ("c1", task, "key", "送出表單")
-    assert approval["decision"] is None and approval["screenshot"].endswith("-confirm.png")
+    assert approval["decision"] is None and re.fullmatch(r"[0-9a-f]{32}\.png", approval["screenshot"])
     bad = await client.post("/api/desktops/test/approval", json={"id": "c1", "decision": "maybe"})
     other = await client.post("/api/desktops/test/approval", json={"id": "c9", "decision": "approve"})
     assert (bad.status_code, other.status_code) == (400, 409)

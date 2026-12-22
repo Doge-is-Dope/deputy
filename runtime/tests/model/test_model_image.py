@@ -8,6 +8,9 @@ import pytest
 from computer_use.agent.computer_agent import ComputerAgent
 from computer_use.agent.models import build_chat_model, chosen
 from computer_use.config import Settings
+from langchain_core.messages import HumanMessage, SystemMessage
+from computer_use.tools.tasks import handover_tools, TaskTool
+from computer_use.prompts.main import MAIN_PROMPT
 
 # One event loop for the module: langchain-openai caches its HTTP client, which is bound to the loop it first ran on.
 pytestmark = [pytest.mark.model, pytest.mark.asyncio(loop_scope="module")]
@@ -27,10 +30,6 @@ async def test_screenshot_reaches_model(observe_conversation, computer):
 
 
 async def test_the_main_agent_answers_a_question_itself_and_says_what_it_will_do_as_it_hands_desktop_work_over():
-    from langchain_core.messages import HumanMessage, SystemMessage
-
-    from computer_use.tools.tasks import handover_tools, TaskTool
-    from computer_use.prompts.main import MAIN_PROMPT
 
     settings = Settings()
     provider = settings.main_model.partition(":")[0]

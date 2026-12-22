@@ -1,7 +1,4 @@
-"""Names and classifications shared by desktop dispatch, tool schemas and confirmation.
-
-Implementations stay in Executor; these are the fixed actions the model can ask for.
-"""
+"""The fixed desktop actions the model can ask for (Executor implements them), classified for schemas and approval."""
 
 # Button, click count, and the name shown with the result.
 CLICKS = {
@@ -18,17 +15,17 @@ BATCHABLE = (
     "wait",
 )
 
-# These tools must say whether this particular call needs the user's approval.
+# These tools must say whether each call needs the user's approval.
 CONFIRMABLE = (
     *CLICKS, "left_click_drag", "left_mouse_down", "left_mouse_up", "type", "key", "hold_key", "computer_batch",
     "press_while",
 )
 
-# Explicitly classify the remaining tools too, so a new tool cannot silently miss confirmation handling.
+# Every other tool is listed too, so a new one can't silently miss confirmation handling.
 NO_CONFIRMATION = ("screenshot", "zoom", "cursor_position", "mouse_move", "scroll", "wait")
 
-# Keyboard input follows focus rather than a point that can be marked on the screen.
+# Keyboard input follows focus, not a point that can be marked on the screen.
 KEYBOARD = ("type", "key", "hold_key")
 
-# The batch is a tool which dispatches these primitive actions, rather than a primitive of its own.
+# The batch dispatches these primitives rather than being one.
 ACTIONS = tuple(name for name in (*CONFIRMABLE, *NO_CONFIRMATION) if name != "computer_batch")

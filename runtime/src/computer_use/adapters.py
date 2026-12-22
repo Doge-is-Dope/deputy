@@ -1,10 +1,10 @@
-"""Which adapter serves each port, from the settings: the one place that knows them all. The ports know none of their
-adapters, which import them."""
+"""Picks each port's adapter from the settings; the only module that knows every adapter (they import the ports)."""
 
 from pathlib import Path
 from typing import NamedTuple
 
 from computer_use.computers import Computer
+from computer_use.local_desktops import DesktopLauncher, LocalDesktops
 from computer_use.computers.rdp import RdpComputer
 from computer_use.computers.x11 import X11Computer
 from computer_use.config import Settings
@@ -27,38 +27,42 @@ from computer_use.storage.mongo import INDEXES as RUN_INDEXES, MongoDesktopStore
 
 
 def build_computer(spec: DesktopSpec, folder: Path) -> Computer:
-    """What drives a connected desktop, from its session folder (desktops.py)."""
+    """Builds a connected desktop's Computer from its session folder (desktops.py)."""
     display = (folder / "display").read_text(encoding="utf-8").strip()
     match spec.kind:
         case "rdp":
             return RdpComputer(display, folder / "keyboard")
-        case "x11":
+        case "local":
             return X11Computer(display)
         case other:
             raise ValueError(f"no computer for {other}")
 
 
 def build_code_runner(settings: Settings) -> CodeRunner | None:
-    """The code runner the settings name, or None: the coding agent is then not offered."""
+    """None when no code runner is set; then the coding agent is not offered."""
     return HttpCodeRunner(settings.code_runner_url) if settings.code_runner_url else None
 
 
 def build_screen_judge(settings: Settings) -> ScreenJudge | None:
-    """The screen judge, or None: press_while is then not offered."""
+    """None without an OpenAI key; then press_while is not offered."""
     key = settings.openai_api_key
     return DecisionsJudge(key.get_secret_value()) if key else None
 
 
 def build_desktops(settings: Settings, store: DesktopStore) -> Desktops:
-    """The user's saved desktops (`store`), connected as tasks need them; a desktop's Windows Tools host, when it has
-    one, offers run_command and the browser tools."""
+    """Connects saved desktops as tasks need them; a Windows Tools host adds run_command and the browser tools. Local
+    computers only with a desktop launcher."""
 
     def tools(secrets: Secrets, control: Control) -> Lease | None:
         if not secrets.tools_url:
             return None
-        return Lease(McpChannel(https(Connection.from_url(secrets.tools_url))), control)
+        return Lease(McpChannel(*https(Connection.from_url(secrets.tools_url))), control)
 
-    return Desktops(settings.sessions_dir, settings.data_dir / "desktops", store, build_computer, tools)
+    local = None
+    if settings.desktop_launcher:
+        launcher = DesktopLauncher(settings.desktop_launcher)
+        local = LocalDesktops(launcher, settings.sessions_dir)
+    return Desktops(settings.sessions_dir, settings.data_dir / "desktops", store, build_computer, tools, local=local)
 
 
 class Stores(NamedTuple):
@@ -71,8 +75,7 @@ class Stores(NamedTuple):
 
 
 def build_stores(settings: Settings) -> Stores:
-    """The runs, projects, memories and saved desktops, on one database; desktops' secrets sealed with CU_SECRET_KEY
-    when it is set."""
+    """Runs, projects, memories and saved desktops in one database; secrets sealed with CU_SECRET_KEY if set."""
     sealer = Sealer(settings.secret_key.get_secret_value()) if settings.secret_key else None
     data_dir = settings.data_dir
     files = LocalFileStore(data_dir)

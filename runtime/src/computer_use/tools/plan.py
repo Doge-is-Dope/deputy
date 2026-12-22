@@ -1,4 +1,4 @@
-"""The plan's tools: the main agent writes it; its tasks' agents read the blackboard, report steps done and ask."""
+"""The plan's tools: the main agent writes it; task agents read the blackboard, finish steps and ask questions."""
 
 from collections.abc import Callable
 from typing import Annotated
@@ -34,9 +34,9 @@ class PlannedStep(BaseModel):
 
 
 def plan_tool(plan: Plan, written: Callable[[bool], None]) -> BaseTool:
-    """write_plan, on `plan`; `written` is told, once it has changed, whether its steps were revised."""
+    """After each write, `written` is called with whether existing steps were revised."""
 
-    # Async, as the plan's tools all are: a plain function runs on a worker thread, and logs are written on the loop.
+    # Async, like all the plan's tools: a sync one would run on a worker thread, but logs are written on the loop.
     @tool(WRITE_PLAN, description=WRITE_PLAN_TOOL)
     async def write_plan(steps: Annotated[list[PlannedStep], Field(description=PLAN_STEPS)]) -> str:
         before = plan.steps
@@ -56,7 +56,7 @@ def plan_tool(plan: Plan, written: Callable[[bool], None]) -> BaseTool:
 
 
 def task_tools(board: Blackboard, task_id: str, told: Inbox, log: Trajectory) -> list[BaseTool]:
-    """What every task's agent has of the plan. `told` is the task's inbox, where the main agent's answer arrives."""
+    """The plan tools every task agent gets. The main agent's answer arrives in `told`."""
 
     @tool(READ_BLACKBOARD, description=READ_BLACKBOARD_TOOL)
     async def read_blackboard() -> str:
@@ -76,7 +76,7 @@ def task_tools(board: Blackboard, task_id: str, told: Inbox, log: Trajectory) ->
         question: Annotated[str, Field(min_length=1, description=ASK_QUESTION_TO_MAIN)], *, call_id: CallId,
     ) -> ToolMessage:
         answer = await board.tasks.ask(task_id, question)
-        heard = "\n\n".join(message.text for message in told.take(SUBAGENT))  # with what the user said, for the agent
+        heard = "\n\n".join(message.text for message in told.take(SUBAGENT))  # the answer, with the user's words since
         return ToolMessage(content=heard, tool_call_id=call_id, name=ASK, artifact={"answer": answer})
 
     return [read_blackboard, finish_step, ask]

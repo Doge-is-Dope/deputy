@@ -3,8 +3,7 @@ import { cn } from "cn"
 
 import { reducedMotion } from "@/lib/motion"
 
-/** Show the first message until a title arrives. Animate only titles received while mounted;
- * reduced motion replaces the text immediately. */
+/** Shows the first message until a title arrives. Only a title that arrives while mounted rolls in. */
 export function ConversationName({
   name,
   placeholder,
@@ -12,9 +11,8 @@ export function ConversationName({
 }: {
   name: string | null
   placeholder: string
-  naming: boolean // the run works and no name has come yet
+  naming: boolean // the run is working and has no name yet
 }) {
-  // Only a name that comes while the item is on the page rolls in.
   const [arrives] = useState(() => name === null && !reducedMotion())
   const [rolled, setRolled] = useState(false)
   const rolling = name !== null && arrives && !rolled
@@ -29,7 +27,7 @@ export function ConversationName({
       placed(title, width)
     )
     element.append(...characters)
-    // A roll that is cut short rejects: its row has gone, or this effect runs again.
+    // Rejects if the roll is cut short by an unmount or a rerun.
     Promise.all(
       element.getAnimations({ subtree: true }).map(({ finished }) => finished)
     ).then(
@@ -42,7 +40,7 @@ export function ConversationName({
     return (
       <span
         className={cn(
-          // The shimmer's band matches the row under it: the sidebar, or the accent over it on a hovered or chosen row.
+          // The shimmer band matches the row's background, including hover and selection.
           naming &&
             "shimmer [--shimmer-surface:var(--sidebar)] group-hover/menu-button:[--shimmer-surface:var(--sidebar-accent-solid)] group-data-active/menu-button:[--shimmer-surface:var(--sidebar-accent-solid)]"
         )}
@@ -50,7 +48,7 @@ export function ConversationName({
         {placeholder}
       </span>
     )
-  // The copies hold the line and show where plain text puts each character; the row around them clips the roll.
+  // The invisible copies keep the line's size and give each character's plain-text position. The row clips the roll.
   if (rolling)
     return (
       <span ref={line} aria-label={name} className="relative block">
@@ -61,19 +59,18 @@ export function ConversationName({
   return <>{name}</>
 }
 
-// How long the wave takes to cross a pixel of the row: a full row in about 600ms.
+// About 600ms for the wave to cross a full row.
 const MS_PER_PX = 3
 
-// Characters in the same column of the row share their timing, so one never arrives over one still leaving.
+// Characters in the same column share their timing, so an arriving character never overlaps one still leaving.
 const COLUMN_PX = 8
 
 const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" })
 
-/** A character showing in the row, where plain text puts it: on the page (start) and in the row (x). */
+/** A visible character and its plain-text position, on the page (start) and within the row (x). */
 type Placed = { segment: string; start: number; x: number }
 
-/** The characters of `copy` that show in the row, read from laid-out text: cells side by side would lose the font's
- * kerning, and any width they gave up would move everything after them. */
+/** Measured from the laid-out text: laying out each character alone would lose kerning and shift what follows. */
 function placed(copy: Element, width: number) {
   const text = copy.firstChild as Text
   const { left } = copy.getBoundingClientRect()
@@ -90,8 +87,7 @@ function placed(copy: Element, width: number) {
   return characters
 }
 
-/** The spans that carry the message into the name: what both start with stays where it is, every other character
- * rolls. */
+/** A prefix the message and the name share stays in place; every other character rolls. */
 function rollingCharacters(message: Placed[], name: Placed[]) {
   const first = name.findIndex(
     ({ segment, start }, index) =>
@@ -116,12 +112,11 @@ function rollingSpan({ segment, start, x }: Placed, className: string) {
   const span = document.createElement("span")
   span.className = className
   span.textContent = segment
-  // Each column lands a little early or late, quick or slow, and leaning: an even wave looks mechanical.
+  // Each column gets a slightly different delay, duration and tilt, because an even wave looks mechanical.
   const column = Math.round(x / COLUMN_PX)
   const at = x * MS_PER_PX * (1 + 0.15 * noise(column, 2))
   const duration = 300 * (1 + 0.27 * noise(column, 1))
-  // A leaning box is drawn from a whole device pixel: start it on one and pad the rest of the way, or its text would
-  // hop by a fraction of a pixel as it starts and as it lands.
+  // A tilted box is drawn from a whole device pixel, so start on one, or its text hops when the roll starts and lands.
   const edge = Math.floor(start * devicePixelRatio) / devicePixelRatio
   span.style.left = `${x - (start - edge)}px`
   span.style.paddingLeft = `${start - edge}px`
@@ -131,7 +126,7 @@ function rollingSpan({ segment, start, x }: Placed, className: string) {
   return span
 }
 
-/** Repeatable noise from -1 to 1 for a column of the row, a different sequence on each channel. */
+/** Repeatable noise from -1 to 1 for a column, with a different sequence per channel. */
 function noise(column: number, channel: number) {
   const seed = Math.sin(column * 12.9898 + channel * 78.233) * 43758.5453
   return (seed - Math.floor(seed)) * 2 - 1

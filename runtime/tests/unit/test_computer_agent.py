@@ -5,21 +5,25 @@ import asyncio
 import contextlib
 import json
 
+import httpx
+import openai
 import pytest
 from langchain_core.messages import AIMessage
 
 import computer_use.agent.main_agent as main_agent
+from computer_use.agent.background import REFUSED
 from computer_use.prompts import notes
 from computer_use.prompts.computer import desktop_busy, system_prompt
 import computer_use.desktop.executor
 from computer_use.agent.inbox import Inbox
+import computer_use.middleware.subagent as subagent_middleware
 from computer_use.middleware.subagent import SubagentMiddleware
 from computer_use.agent.history import tasks
 from conftest import TEST_DESKTOP
 from conftest import control_file, run_lock
 from conftest import SMALL
 from conftest import desktop_ended, run_turn, runs_dir
-from conftest import events_of, first_run, read_events, run_file, session_folders, task_folder
+from conftest import events_of, first_run, read_events, media_file, session_folders, task_folder
 from computer_use.computers import ComputerError
 from conftest import (
     ScriptedModel,
@@ -28,18 +32,13 @@ from conftest import (
     fixture_png,
     handed_back,
     logged,
+    notes_so_far,
     telling,
     tool_call,
     use_script,
 )
 
 pytestmark = pytest.mark.usefixtures("the_log_is_the_whole_record")
-
-
-def notes_so_far(settings) -> list[str]:
-    if not runs_dir(settings.data_dir).exists():
-        return []
-    return [event["text"] for event in events_of(settings, first_run(settings)) if event["type"] == "note"]
 
 
 async def test_loop_executes_every_allowed_tool_call_of_a_turn(settings, computer, monkeypatch):
@@ -72,8 +71,27 @@ async def test_loop_executes_every_allowed_tool_call_of_a_turn(settings, compute
     assert "outside" in actions["c5"]["result"]
     for event in actions.values():
         if event["status"] == "success":
-            assert run_file(settings, result.run, event["screenshot"]).exists()
+            assert media_file(settings, result.run, event["screenshot"]).exists()
     assert '1. Open Start. -> key {"text": "win"} -> success' in computer_use_result(result)["result"]
+
+
+async def test_every_request_of_a_task_is_fitted_with_its_screenshots_pruned(settings, computer, monkeypatch):
+    fitted = []
+    real = subagent_middleware.fit
+
+    def spy(messages, room, *, main, pending=None):
+        fitted.append((main, sum("[earlier screenshot removed]" in str(m.content) for m in messages)))
+        return real(messages, room, main=main, pending=pending)
+
+    monkeypatch.setattr(subagent_middleware, "fit", spy)
+    computer_model, _ = use_script(monkeypatch, [
+        *(AIMessage(content="", tool_calls=[tool_call(f"c{n}", "key", text="tab")]) for n in range(8)),
+        AIMessage(content="Done tabbing."),
+    ])
+    computer.screen = lambda: fixture_png(str(len(computer.calls)))  # each press changes the screen
+    await run_turn(settings, "press tab eight times", max_steps=12, computer=computer)
+    assert len(fitted) == len(computer_model.received) == 9 and not any(main for main, _ in fitted)
+    assert fitted[-1][1] > 0  # older screenshots were pruned before fitting
 
 
 async def test_a_desktop_task_lets_the_model_send_several_calls_and_stops_after_one_fails(
@@ -131,7 +149,7 @@ async def test_loop_runs_a_batch_as_one_tool_call(settings, computer, monkeypatc
     ]
     (batch,) = logged(result, "action")
     assert (batch["tool"], batch["status"]) == ("computer_batch", "success")
-    assert "\n4. Typed 8 characters." in batch["result"] and run_file(settings, result.run, batch["screenshot"]).exists()
+    assert "\n4. Typed 8 characters." in batch["result"] and media_file(settings, result.run, batch["screenshot"]).exists()
     handback = computer_use_result(result)["result"]
     assert "4. Typed 8 characters." in handback
     assert "Earlier screen before action 1" in handback
@@ -284,12 +302,12 @@ async def test_the_log_records_tokens_per_model_call_and_in_total(settings, comp
     result = await run_turn(settings, "save", max_steps=10, computer=computer)
 
     assert [event["usage"] for event in logged(result, "model")] == [
-        {"input": 1000, "cached": 600, "cache_write": 0, "output": 50, "reasoning": 30},
-        {"input": 1200, "cached": 0, "cache_write": 0, "output": 20, "reasoning": 0},
+        {"input": 1000, "cached": 600, "cache_write": 0, "output": 50, "reasoning": 30, "searches": 0},
+        {"input": 1200, "cached": 0, "cache_write": 0, "output": 20, "reasoning": 0, "searches": 0},
     ]
     # SMALL's prices: 1,600 plain input x $0.10 + 600 cached x $0.01 + 70 output x $0.50 per million.
     (task,) = [end for end in logged(result, "end") if end["stop_reason"] == "ended"]
-    assert task["usage"] == {"input": 2200, "cached": 600, "cache_write": 0, "output": 70, "reasoning": 30}
+    assert task["usage"] == {"input": 2200, "cached": 600, "cache_write": 0, "output": 70, "reasoning": 30, "searches": 0}
     assert round(sum(task["cost"].values()), 4) == 0.0002
 
 
@@ -521,6 +539,25 @@ async def test_a_run_whose_main_agent_fails_ends_its_log_with_the_error(settings
     assert (end["type"], end["stop_reason"], end["error"]) == ("end", "error", "RuntimeError: the model API is down")
     assert end["error_code"] == "E-UNKNOWN"
     assert run_lock(settings).holder() is None
+
+
+@pytest.mark.parametrize("status, error, refused", [(400, openai.BadRequestError, True), (404, openai.NotFoundError, False)])
+async def test_a_refused_request_is_marked_unless_the_model_is_missing(settings, computer, monkeypatch, status, error, refused):
+    response = httpx.Response(status, request=httpx.Request("POST", "https://api.invalid"))
+
+    class Refusing(ScriptedModel):
+        async def ainvoke(self, input, config=None, **kwargs):
+            raise error("refused", response=response, body=None)
+
+    use_script(monkeypatch, [])
+    monkeypatch.setattr(main_agent, "build_chat_model", lambda _spec, _settings, **_: Refusing(messages=iter([])))
+    with pytest.raises(error):
+        await run_turn(settings, "open start", max_steps=10, computer=computer)
+
+    events = events_of(settings, first_run(settings))
+    assert events[-1]["error_code"] == "E-MODEL-REQUEST"
+    inputs = [event["message"]["data"]["additional_kwargs"] for event in events if event["type"] == "input"]
+    assert any(item.get("runtime", {}).get("event") == REFUSED for item in inputs) is refused
 
 
 async def test_loop_waits_while_the_desktop_is_disconnected(settings, computer, monkeypatch, fast_polls):

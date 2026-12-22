@@ -8,8 +8,7 @@ const DropdownMenu = MenuPrimitive.Root
 
 const DropdownMenuTrigger = MenuPrimitive.Trigger
 
-/** The list under the trigger, lined up with its end, growing out of it as the select's does from under its
-    trigger (select.tsx). */
+/** The list below the trigger, end-aligned, growing out of it like the select's list (select.tsx). */
 function DropdownMenuContent({
   className,
   children,
@@ -47,10 +46,7 @@ function DropdownMenuContent({
   )
 }
 
-/**
- * One choice, an icon before its words, in their color. The destructive one is red, and its highlight a tint of that
- * red.
- */
+/** One choice: an icon before its text, in the text's color. The destructive variant is red, with a red highlight. */
 function DropdownMenuItem({
   className,
   variant = "default",
@@ -73,7 +69,7 @@ function DropdownMenuItem({
 
 const DropdownMenuSub = MenuPrimitive.SubmenuRoot
 
-/** A choice that opens more beside the menu (a DropdownMenuContent with side="inline-end"), its chevron at the end. */
+/** A choice that opens a submenu beside the menu (a DropdownMenuContent with side="inline-end"), chevron at the end. */
 function DropdownMenuSubTrigger({
   className,
   children,

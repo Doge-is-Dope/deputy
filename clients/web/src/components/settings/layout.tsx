@@ -1,6 +1,5 @@
 import { type ComponentType, type ReactNode, type SVGProps } from "react"
 
-/** A page's title; an action for the whole page goes at its right. */
 export function PageTitle({
   children,
   action,
@@ -16,15 +15,13 @@ export function PageTitle({
   )
 }
 
-/** A page's settings under its title: rows on the page itself, no card around them. Each group of them (Rows, or a
- * Group with its heading) is 32 from the next: with no box around them, space keeps them apart. */
+/** A page's settings as rows with no card. Groups are 32px apart, since without a box, space separates them. */
 export function Section({ children }: { children: ReactNode }) {
   return <div className="mt-6 flex flex-col gap-8">{children}</div>
 }
 
-/** Settings under a heading of their own, where the page's title does not say what they are. The heading, its note and
- * the rows' words all start on the page's column, as the title does; an action for the whole group goes at its right.
- * What goes with the rows and comes after them (a button that acts on them all) is a child too, 8 under the last. */
+/** Settings under their own heading, where the page title doesn't say what they are, all on the page's column. A
+ * group action goes at the right; children after the rows sit 8px under the last. */
 export function Group({
   title,
   action,
@@ -36,7 +33,7 @@ export function Group({
   note?: string
   children: ReactNode
 }) {
-  // Tall enough for an action's button (36), with one or without, so every heading sits the same distance from its rows.
+  // Tall enough for an action's button (36px) with or without one, so every heading sits equally far from its rows.
   return (
     <section className="flex flex-col gap-2">
       <div className="flex min-h-9 items-center justify-between gap-4">
@@ -49,7 +46,7 @@ export function Group({
   )
 }
 
-/** In place of what the runtime has not given, one row's worth: loading, or why not. The page keeps its shape. */
+/** One row of text in place of what the runtime hasn't provided: loading, or why not. Keeps the page's shape. */
 export function Note({ children }: { children: ReactNode }) {
   return (
     <p className="flex min-h-14 items-center text-muted-foreground">
@@ -58,13 +55,12 @@ export function Note({ children }: { children: ReactNode }) {
   )
 }
 
-/** Settings that go together, a row each, with a line between them and none around. */
 export function Rows({ children }: { children: ReactNode }) {
   return <div className="divide-y">{children}</div>
 }
 
-/** A setting's name on the left, its value or control on the right; on a narrow screen a wide one goes under it. 56
- * tall, a 36 control's too (py-2.5), so rows are one height whatever they hold. */
+/** A setting's label on the left and its value or control on the right; on a narrow screen a wide one wraps below.
+ * 56px tall, also with a 36px control (py-2.5), so rows are one height whatever they hold. */
 export function Row({
   label,
   children,
@@ -82,7 +78,7 @@ export function Row({
   )
 }
 
-/** Nothing here yet, where it would be: what the rows would hold, and how it comes. */
+/** An empty state in place of the rows: what they would hold, and how they get added. */
 export function Empty({
   icon: Icon,
   title,

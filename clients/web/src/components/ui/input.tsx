@@ -2,8 +2,7 @@ import * as React from "react"
 import { Input as InputPrimitive } from "@base-ui/react/input"
 import { cn } from "cn"
 
-// Focused, its border darkens, with no ring around it: a text field takes focus at every click, so a ring would show
-// each time, not only for the keyboard as a button's does.
+// Focus darkens the border, with no ring: a field takes focus on every click, so a ring would always show.
 function Input({ className, type, ...props }: React.ComponentProps<"input">) {
   return (
     <InputPrimitive

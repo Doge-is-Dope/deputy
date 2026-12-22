@@ -1,18 +1,16 @@
-// How often the shown part of a reply being written is let grow, in milliseconds.
+// How often a reply being written may grow.
 export const STEP_MS = 50
-// How long a character takes to fade in once it is let in (index.css's reply-char-in), in milliseconds.
+// A character's fade-in (index.css reply-char-in).
 export const FADE_MS = 700
-// The rate follows how fast characters come: each batch weighs this much in it, the rate before it the rest. Batches
-// closer together than MIN_GAP_MS count as that far apart, so two in one poll don't make the rate soar.
+// Each batch's weight in the arrival rate. Batches closer than MIN_GAP_MS count as that far apart, so two in one
+// poll don't spike it.
 const ARRIVAL_WEIGHT = 0.1
 const MIN_GAP_MS = 10
-// The slowest a backlog is let in, in characters a second.
+// The slowest backlog rate, in characters a second.
 const MIN_RATE = 1
 
-/** Reveal characters at a smoothed arrival rate, adjusting speed to drain the backlog.
- * Carry fractional characters between steps. Times use performance.now() milliseconds. */
+/** Reveals at a smoothed arrival rate, adjusted to drain the backlog. Times are performance.now() ms. */
 export class Pace {
-  /** How many characters to show. */
   shown: number
   /** Characters a second. */
   rate = MIN_RATE
@@ -26,13 +24,12 @@ export class Pace {
     this.received = shown
   }
 
-  /** The text is `length` characters long at `now`: lets in what is due by then, and returns how many to show. Once
-   * `written`, no more is coming: the rest goes on at the pace it had. */
+  /** Returns how many of `length` characters to show at `now`. Once `written`, the rest goes at the current pace. */
   step(length: number, now: number, written = false): number {
     const added = length - this.received
     this.received = length
     if (added > 0) {
-      // The first batch sets the rate to its own size a second; a later one moves it towards how fast it came.
+      // The first batch sets the rate to its size per second; later ones move it toward theirs.
       this.rate =
         this.arrived === null
           ? added
@@ -44,9 +41,8 @@ export class Pace {
             )
       this.arrived = now
     }
-    // Once for each STEP_MS gone by (not at all on the first step, nothing being due yet), the rate leans towards the
-    // backlog: down while the backlog would take under half a second at this rate, up while longer, and up more while
-    // it would take over about a second. Once written, never down: with nothing more to wait for, it ends at its pace.
+    // Per STEP_MS, the rate slows while the backlog would take under 0.5 s, speeds up above, more past ~1 s. Once
+    // written, it never slows.
     const elapsed = this.stepped === null ? 0 : (now - this.stepped) / 1000
     this.stepped = now
     const backlog = length - this.shown
@@ -62,7 +58,7 @@ export class Pace {
     const whole = Math.floor(due)
     this.carry = due - whole
     this.shown = Math.min(length, this.shown + whole)
-    // Caught up, the time until more comes is not owed: the next batch starts from nothing due.
+    // Once caught up, waiting for more text doesn't count.
     if (this.shown >= length) {
       this.stepped = null
       this.carry = 0
@@ -75,4 +71,10 @@ export class Pace {
 export function cut(text: string, count: number): number {
   const code = text.charCodeAt(count - 1)
   return code >= 0xd800 && code <= 0xdbff ? count + 1 : count
+}
+
+/** How much of text to show once it changed under what was shown, as when a citation comes in among written words:
+ * as much as is left to show stays to come, so what came in among shows at once and the rest goes on at the pace. */
+export function kept(before: string, shown: number, after: string): number {
+  return cut(after, Math.max(0, after.length - (before.length - shown)))
 }

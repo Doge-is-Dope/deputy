@@ -1,6 +1,6 @@
 import { useId, type SVGProps } from "react"
 
-/** Two soft colours and the direction between them, from the user's id: the same each time they come, nothing kept. */
+/** Two soft colours and a gradient angle derived from the user's id, so they stay the same without being stored. */
 function gradientOf(id: string) {
   let hash = 2166136261 // FNV-1a, which spreads even short ids such as "local" across the wheel
   for (const char of id) hash = Math.imul(hash ^ char.codePointAt(0)!, 16777619)
@@ -13,7 +13,7 @@ function gradientOf(id: string) {
   }
 }
 
-/** The user's circle at the foot of the sidebar: a pale gradient of their own, between two colours of their id. */
+/** The user's avatar at the foot of the sidebar: a pale gradient unique to their id. */
 export function UserAvatar({
   id,
   ...props

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest"
 
 import type { Pending, RunEvent } from "@/lib/api"
-import records from "../../../../runtime/tests/fixtures/events-v7.json"
+import records from "../../../../runtime/tests/fixtures/events-v8.json"
 import { mergeSession } from "@/lib/logs"
 import {
   awaitingDesktop,
@@ -44,14 +44,14 @@ describe("the user's attachments", () => {
     const [first] = (records as { records: RunEvent[][] }).records
     const thread = buildThread(first.filter((event) => event.type !== "plan"))
     expect(thread.attachments).toEqual([
-      { file: "main-000-message.png", name: "報表.png" },
-      { file: "main-000-message-2.pdf", name: "報表.pdf" },
+      { file: "709e80c88487a2411e1ee4dfb9f22a86.png", name: "報表.png" },
+      { file: "709e80c88487a2411e1ee4dfb9f22a86.pdf", name: "報表.pdf" },
     ])
     expect(buildThread(fixture).attachments).toEqual([])
   })
 })
 
-describe("v4 event projection", () => {
+describe("event projection", () => {
   it("groups background work, subtracts user control time and shows the main reply once", () => {
     const thread = buildThread(fixture)
     expect(thread.goal).toBe("Open the report")
@@ -84,9 +84,27 @@ describe("v4 event projection", () => {
       },
     })
     expect(thread.screenshots).toEqual([
-      { name: "task-1/001-left_click.png", label: "#1 Click" },
+      {
+        key: item.task.entries[0].key,
+        name: "task-1/7117e0cc8ebc3a8b78139c49739f347a.png",
+        label: "#1 Click",
+      },
     ])
     expect(thread.thinking).toBe(false)
+  })
+
+  it("tells apart two steps whose screens are the same file", () => {
+    // Media is named by its content, so an unchanged screen gives a later step the same name.
+    const click = fixture.find(
+      (event) => event.type === "action" && event.screenshot
+    )!
+    const again = { ...click, n: 2, id: "click-2", time: click.time + 0.5 }
+    const thread = buildThread(
+      fixture.flatMap((event) => (event === click ? [click, again] : [event]))
+    )
+    const [first, second] = thread.screenshots
+    expect(second.name).toBe(first.name)
+    expect(second.key).not.toBe(first.key)
   })
 
   it("does not infer behavior from the runtime's prose", () => {
@@ -152,6 +170,27 @@ describe("v4 event projection", () => {
       "The last run stopped during left_click; whether that action happened is unknown.",
       "Finished after this sentence, but only as free text.",
     ])
+  })
+
+  it("puts a reply's web searches and the pages they found just before its words", () => {
+    const found = { url: "https://news.example.com/a", title: "A" }
+    const thread = buildThread([
+      fixture[0],
+      {
+        type: "model",
+        agent: "main",
+        text: "It opens at nine.",
+        tool_calls: [],
+        searches: ["taipei 101 hours", "holiday hours"],
+        sources: [found],
+        time: 101,
+      },
+    ])
+    expect(
+      thread.items.map((item) =>
+        item.kind === "search" ? [item.queries, item.sources] : item.kind
+      )
+    ).toEqual([[["taipei 101 hours", "holiday hours"], [found]], "reply"])
   })
 
   it("rounds elapsed seconds for note text without losing wait accounting precision", () => {
@@ -411,6 +450,33 @@ describe("v4 event projection", () => {
         updated: false,
       })
       expect(thread.tasks.size).toBe(0)
+    })
+
+    it("says which computer the main agent created, and nothing for a refused one", () => {
+      const created = (
+        n: number,
+        computer?: { id: string; name: string }
+      ): RunEvent => ({
+        type: "action",
+        agent: "main",
+        n,
+        id: `call-${n}`,
+        tool: "create_linux_computer",
+        args: {},
+        status: computer ? "success" : "error",
+        result: computer ? "Created …" : "Not created: …",
+        ...(computer && { computer }),
+        screenshot: null,
+        time: 101 + n,
+      })
+      const thread = buildThread([
+        fixture[0],
+        created(1),
+        created(2, { id: "a1b2c3d4e5f6", name: "Curious Otter" }),
+      ])
+      expect(thread.items).toMatchObject([
+        { kind: "note", text: "Created computer “Curious Otter”" },
+      ])
     })
 
     it("shows each rule a task was given as a line in it", () => {
@@ -917,6 +983,30 @@ describe("v4 event projection", () => {
       expect(buildThread([fixture[0], ...told("error")]).thinking).toBe(true)
     })
 
+    it("says it is organizing the conversation while a summary is written, and no more once it is", () => {
+      const compacting: RunEvent = {
+        type: "note",
+        text: "Summarizing the conversation so far.",
+        code: "compacting",
+        time: 101,
+      }
+      const during = buildThread([fixture[0], compacting])
+      expect([during.thinking, during.compacting]).toEqual([true, true])
+      expect(during.items.some((item) => item.kind === "note")).toBe(false)
+      const after = buildThread([
+        fixture[0],
+        compacting,
+        {
+          type: "model",
+          agent: "main",
+          text: "Done.",
+          tool_calls: [],
+          time: 110,
+        },
+      ])
+      expect(after.compacting).toBe(false)
+    })
+
     it("follows agents at work at once by their ids, each with its own steps", () => {
       const at = (time: number, task: string, text: string): RunEvent => ({
         type: "model",
@@ -1237,7 +1327,7 @@ describe("the computers a message names", () => {
     const thread = buildThread([
       {
         type: "start",
-        v: 7,
+        v: 8,
         goal: "@Linux 2 上開終端機",
         computers: ["lab"],
         time: 1,

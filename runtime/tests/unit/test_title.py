@@ -16,6 +16,7 @@ from conftest import BIG, SMALL
 from conftest import run_turn
 from conftest import events_of, first_run
 from conftest import SCRIPTED_TITLE, ScriptedModel, use_script
+from openai import AsyncOpenAI
 
 
 @pytest.fixture(autouse=True)
@@ -107,7 +108,6 @@ async def test_structured_titles_use_the_responses_schema_and_reject_invalid_out
     settings, monkeypatch, content, named
 ):
     # Use the real LangChain/OpenAI serialization and parsing, with only HTTP replaced.
-    from openai import AsyncOpenAI
 
     requests = []
 
@@ -139,7 +139,7 @@ async def test_structured_titles_use_the_responses_schema_and_reject_invalid_out
     assert output_format["schema"]["additionalProperties"] is False
     field = output_format["schema"]["properties"]["title"]
     assert field["type"] == "string" and not {"minLength", "maxLength"} & field.keys()  # title.clean cuts a long one
-    usage = {"input": 30, "cached": 0, "cache_write": 0, "output": 8, "reasoning": 0}
+    usage = {"input": 30, "cached": 0, "cache_write": 0, "output": 8, "reasoning": 0, "searches": 0}
     assert result == ((named, usage) if named else None)
 
 
@@ -205,7 +205,7 @@ async def test_a_conversation_left_unnamed_is_named_at_its_next_run(settings, co
 
     async def named(_settings, message, _choice=None):
         calls.append(message)
-        return "Multiplying numbers", {"input": 1, "cached": 0, "cache_write": 0, "output": 1, "reasoning": 0}
+        return "Multiplying numbers", {"input": 1, "cached": 0, "cache_write": 0, "output": 1, "reasoning": 0, "searches": 0}
 
     monkeypatch.setattr(title, "generate_title", named)
     second = await run_turn(settings, "Sure?", max_steps=10, computer=computer, thread=first.run)
@@ -226,7 +226,7 @@ async def test_a_title_outlives_its_run_and_is_not_duplicated_by_the_next(settin
         calls.append(message)
         asked.set()
         await gate.wait()
-        return "Multiplying numbers", {"input": 10, "cached": 0, "cache_write": 0, "output": 4, "reasoning": 0}
+        return "Multiplying numbers", {"input": 10, "cached": 0, "cache_write": 0, "output": 4, "reasoning": 0, "searches": 0}
 
     monkeypatch.setattr(title, "generate_title", slow)
     first = await asyncio.wait_for(run_turn(settings, "128 x 37?", max_steps=10, computer=computer), 1)
@@ -254,7 +254,7 @@ async def test_stopping_or_failing_the_agent_does_not_cancel_its_title(settings,
     async def slow(*_):
         asked.set()
         await finish_title.wait()
-        return "Independent title", {"input": 1, "cached": 0, "cache_write": 0, "output": 1, "reasoning": 0}
+        return "Independent title", {"input": 1, "cached": 0, "cache_write": 0, "output": 1, "reasoning": 0, "searches": 0}
 
     async def fail(*_):
         await fail_agent.wait()

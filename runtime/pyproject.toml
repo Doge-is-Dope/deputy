@@ -33,7 +33,7 @@ dev = [
 ]
 
 [tool.ruff.lint]
-select = ["F"]
+select = ["F", "PLC0415"]  # PLC0415: imports at the top; break a cycle by moving code
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

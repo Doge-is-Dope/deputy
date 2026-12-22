@@ -4,11 +4,17 @@ Uses each integration's private `_get_request_payload`, so a dependency upgrade
 that changes serialization fails here before it costs a real model call.
 """
 
+import json
+
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage, message_to_dict
 
-from computer_use.agent.models import build_chat_model
+from computer_use.agent.models import build_chat_model, web_search
 from computer_use.config import Choice
 from conftest import restore
+from computer_use.agent.computer_agent import ComputerAgent
+from computer_use.tools.tasks import handover_tools, TaskTool
+from computer_use.agent.plan import Plan
+from computer_use.tools.plan import plan_tool
 
 
 def _payload(settings, conversation, spec):
@@ -98,9 +104,6 @@ def test_only_a_model_built_to_stream_streams(settings):
 
 
 def test_openai_is_offered_the_hand_over_tools_and_left_to_choose_among_them(settings):
-    from computer_use.agent.computer_agent import ComputerAgent
-    from computer_use.tools.tasks import handover_tools, TaskTool
-
     settings.openai_api_key = "sk-offline"
     desktop = TaskTool(ComputerAgent.agent, ComputerAgent.about, None)  # schema only
     tools = handover_tools([desktop], background=None, user=None)
@@ -116,9 +119,6 @@ def test_openai_is_offered_the_hand_over_tools_and_left_to_choose_among_them(set
 
 
 def test_openai_is_offered_a_plan_of_steps_each_with_an_id_and_a_title(settings):
-    from computer_use.agent.plan import Plan
-    from computer_use.tools.plan import plan_tool
-
     settings.openai_api_key = "sk-offline"
     bound = build_chat_model(Choice("openai:gpt-6-luna", "high"), settings).bind_tools([plan_tool(Plan(), lambda: None)])
     payload = bound.bound._get_request_payload([HumanMessage("Plan it.")], **bound.kwargs)
@@ -149,3 +149,61 @@ async def test_openai_responses_gets_back_an_update_before_a_call_as_commentary_
     assert [(item["content"][0]["text"], item["phase"]) for item in said] == [
         ("Opening File Explorer to read C:.", "commentary"), ("C: has 41 GB free.", "final_answer"),
     ]
+
+
+def test_a_reply_goes_to_another_provider_as_its_words_with_linked_sources(settings):
+    # A provider's reasoning and hosted search records are its own; its citations become links in the words.
+    claude = AIMessage(content=[
+        {"type": "server_tool_use", "id": "s1", "name": "web_search", "input": {"query": "q"}},
+        {"type": "web_search_tool_result", "tool_use_id": "s1", "content": [
+            {"type": "web_search_result", "url": "https://example.org/", "title": "Ex", "encrypted_content": "E"},
+        ]},
+        {"type": "text", "text": "Open at nine.", "citations": [{
+            "type": "web_search_result_location", "url": "https://example.org/", "title": "Ex",
+            "encrypted_index": "I", "cited_text": "9:00",
+        }]},
+    ], response_metadata={"model_provider": "anthropic"})
+    gpt = AIMessage(content=[
+        {"type": "web_search_call", "id": "ws_1", "status": "completed", "action": {"type": "search", "query": "q"}},
+        {"type": "text", "text": "Closed on Monday."},
+    ], response_metadata={"model_provider": "openai"})
+    messages = [HumanMessage("Look it up."), claude, gpt, HumanMessage("And?")]
+
+    to_openai = json.dumps(_payload(settings, ([web_search("openai:gpt-6.1-terra")], messages), "openai:gpt-6.1-terra"))
+    to_claude = json.dumps(_payload(settings, ([web_search("anthropic:claude-opus-5-5")], messages),
+                                    "anthropic:claude-opus-5-5"))
+
+    link = 'Open at nine. ([example.org](<https://example.org/> \\"Ex\\"))'
+    assert link in to_openai and "encrypted" not in to_openai and "web_search_call" in to_openai
+    assert "Closed on Monday." in to_claude and "web_search_call" not in to_claude
+    assert '"encrypted_content": "E"' in to_claude and '"encrypted_index": "I"' in to_claude
+
+
+def test_a_reply_of_another_provider_with_nothing_to_say_is_left_out(settings):
+    paused = AIMessage(content=[
+        {"type": "server_tool_use", "id": "s1", "name": "web_search", "input": {"query": "q"}},
+    ], response_metadata={"model_provider": "anthropic"})
+    payload = _payload(settings, ([], [HumanMessage("Look it up."), paused, HumanMessage("And?")]), "openai:gpt-6.1-terra")
+    assert "server_tool_use" not in json.dumps(payload) and len(payload["input"]) == 2
+
+
+def test_a_hosted_search_that_never_ran_is_left_out_unless_it_is_being_resumed(settings):
+    # A reply can stop for our tools before its own search runs; the API refuses a search call without its result.
+    search = {"type": "server_tool_use", "id": "s1", "name": "web_search", "input": {"query": "q"}}
+    stopped = AIMessage(content=[
+        {"type": "tool_use", "id": "call_1", "name": "start_task", "input": {}}, search,
+    ], tool_calls=[{"id": "call_1", "name": "start_task", "args": {}}], response_metadata={"model_provider": "anthropic"})
+    messages = [HumanMessage("Work it out and look it up."), stopped, ToolMessage("Started.", tool_call_id="call_1")]
+    sent = _payload(settings, ([], messages), "anthropic:claude-sonnet-5-5")["messages"]
+    assert [block["type"] for block in sent[1]["content"]] == ["tool_use"]
+
+    # A paused reply goes back as it came, its search still running.
+    paused = AIMessage(content=[search], response_metadata={"model_provider": "anthropic"})
+    sent = _payload(settings, ([], [HumanMessage("Look it up."), paused]), "anthropic:claude-sonnet-5-5")["messages"]
+    assert sent[-1]["content"][0]["type"] == "server_tool_use"
+
+    # One left paused earlier has nothing to send: it goes, and the user's turns around it join.
+    sent = _payload(settings, ([], [HumanMessage("Look it up."), paused, HumanMessage("And?")]),
+                    "anthropic:claude-sonnet-5-5")["messages"]
+    assert [message["role"] for message in sent] == ["user"]
+    assert "Look it up." in json.dumps(sent) and "And?" in json.dumps(sent)

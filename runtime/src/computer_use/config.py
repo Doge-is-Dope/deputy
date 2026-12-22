@@ -18,39 +18,39 @@ class Settings(BaseSettings):
     # Empty values inherit the main agent.
     computer_model: str = "openai:gpt-6.1-terra"
     computer_effort: str = "medium"
-    # Independent title model; empty uses agent.title.MODEL.
+    # The model that names conversations. Empty uses agent.title.MODEL.
     title_model: str = ""
 
     # Provider keys keep their usual names; `.env` is not exported to os.environ.
     anthropic_api_key: SecretStr | None = Field(default=None, validation_alias="ANTHROPIC_API_KEY")
     openai_api_key: SecretStr | None = Field(default=None, validation_alias="OPENAI_API_KEY")
 
-    # "none" (only on the loopback address unless set explicitly), "token" (CU_AUTH_TOKEN), or "proxy": a sign-in
-    # proxy names the user in auth_header, believed only from auth_proxies.
+    # "none" (allowed only on the loopback address unless set explicitly), "token" (CU_AUTH_TOKEN), or "proxy". With
+    # "proxy", a sign-in proxy names the user in auth_header, trusted only from the auth_proxies addresses.
     auth: Literal["none", "token", "proxy"] = "none"
     auth_token: SecretStr | None = None
     auth_header: str = "X-Forwarded-User"
     auth_proxies: str = "127.0.0.1/32,::1/128"
-    # The host address the deployment publishes the page and the live view on (compose.yaml's ports).
+    # Where the deployment publishes the page and live view (compose.yaml's ports).
     bind: str = "127.0.0.1"
 
     data_dir: Path = Path("data")
-    # Runs, projects, memories and saved computers: empty for files under data_dir, else a database URL whose scheme
-    # picks the store.
+    # Stores runs, projects, memories and saved computers: empty for files under data_dir, else a database URL.
     database_url: str = ""
-    # Shared-volume Unix socket; no coding agent when unset. While it is unreachable, coding tasks fail at once.
+    # Shared-volume Unix socket; unset means no coding agent, and while unreachable coding tasks fail at once.
     code_runner_url: str | None = "unix:///run/code-runner/runner.sock"
+    # The desktop launcher's Unix socket, for the Linux desktops users create; unset, they can't. While it does not
+    # answer, none is created or started.
+    desktop_launcher: str | None = None
 
-    # Seals the passwords and Windows Tools URLs of saved desktops: 32 bytes in URL-safe base64. Without it, desktops
-    # can be saved without secrets only.
+    # Seals saved desktops' passwords and Windows Tools URLs (32 bytes, URL-safe base64); without it, no secrets.
     secret_key: SecretStr | None = None
-    # A folder per connected desktop, shared by the processes of one deployment (desktops.py): local to the
-    # container, as the keyboard pipe of an RDP session must be.
+    # One folder per connected desktop, <user>/<id>/ (desktops.py). Local to the container: an RDP keyboard pipe lives there.
     sessions_dir: Path = Path("/tmp/desktops")
 
     web_url: str = "http://localhost:5173"
-    # A TURN server the browser relays the live view through when it cannot reach the runtime's own addresses,
-    # as from the Mac into a Docker container, e.g. "turn:localhost:3478?transport=tcp".
+    # A TURN server relaying the live view when the browser can't reach the runtime, as from the Mac into a Docker
+    # container. Example: "turn:localhost:3478?transport=tcp".
     turn_url: str | None = None
     turn_password: SecretStr | None = None  # for the user "live"; entrypoint.sh makes a new one each start
 
@@ -70,7 +70,7 @@ DATABASES: dict[str, Database] = {"mongodb": "mongodb", "mongodb+srv": "mongodb"
 
 
 def database_of(url: str) -> Database | None:
-    """The URL's database, None for files; ValueError for an unsupported scheme."""
+    """The URL's database kind, or None for files; ValueError for an unsupported scheme."""
     if not url:
         return None
     scheme = url.partition("://")[0]
@@ -83,7 +83,7 @@ Approvals = Literal["ask", "auto"]
 APPROVALS: tuple[Approvals, ...] = ("ask", "auto")
 
 
-# A subagent's model or effort that takes the main agent's, whatever it is when the task starts.
+# Makes a subagent's model or effort follow the main agent's, as it is when the task starts.
 FOLLOW = "follow"
 
 
@@ -97,17 +97,14 @@ class Choice:
 
 @dataclass(frozen=True)
 class RunChoices:
-    """Per-message choices held by the browser.
-
-    Missing choices use Settings; FOLLOW inherits the main agent. Model and command changes apply to the next run; approval
-    changes apply to its next flagged step. Memory is off unless sent: a run from the command line or an eval neither
-    learns nor follows what the user taught on the page."""
+    """Per-message choices held by the browser. Missing ones use Settings; FOLLOW inherits the main agent. Memory is
+    off unless sent, so CLI and eval runs neither learn nor use what the user taught on the page."""
 
     agents: dict[str, dict[str, str]] = field(default_factory=dict)
     approvals: Approvals = "ask"
     timezone: str | None = None  # IANA, e.g. "Asia/Taipei"
     learn: bool = False  # the main agent may remember rules from the user's corrections
-    recall: bool = False  # the run is told what it remembers, and hands rules over
+    recall: bool = False  # the run is told the rules it remembers and passes them to its tasks
     commands: bool = True  # the desktop agent may run commands on Windows, where a Windows Tools host is set
 
 

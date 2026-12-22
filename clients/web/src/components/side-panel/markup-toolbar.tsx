@@ -37,7 +37,7 @@ const SHAPES: Record<Shape, typeof SquareIcon> = {
   arrow: ArrowUpRightIcon,
 }
 
-/** A colour's dot, with a faint edge inside it so a light one still shows on the white bar. */
+/** A color's dot, with a faint inner edge so a light color still shows on the white bar. */
 function Dot({ color, className }: { color: Color; className?: string }) {
   return (
     <span
@@ -51,7 +51,7 @@ function Dot({ color, className }: { color: Color; className?: string }) {
   )
 }
 
-/** A round 36 button with its name in a tooltip; the chosen tool in the pressed button's fill. */
+/** A round 36px button with its label in a tooltip. The selected tool uses the pressed button's fill. */
 function ToolButton({
   label,
   pressed,
@@ -88,20 +88,19 @@ function ToolButton({
   )
 }
 
-/** A plain button with words in the bar: its words as far in from its edge as an icon button's icon (8), so words and
- * icons sit 20 apart all along the bar. */
+/** A text button inset like an icon button's icon (8px), so text and icons sit 20px apart along the bar. */
 export const TEXT_BUTTON = "rounded-full px-2"
 
 const Divider = () => (
   <span aria-hidden className="mx-1 h-5 w-px shrink-0 bg-border" />
 )
 
-// The zoom's menu: shares of the printed size, then as wide as the panel.
+// The zoom menu's options: percentages of the printed size, then fit to the panel's width.
 const ZOOMS = [25, 50, 100, 150, 200]
 
-/** The bar under an attachment, level with the composer's bottom: to mark a picture up, size a PDF and download either;
- * marking up, the tools, undo and redo, and, unless the top row has them, leaving or adding the copy. Its buttons sit
- * 4 in from its edge, so their icons are 13 from it all round. */
+/** The bar under an attachment, level with the composer's bottom. In preview: mark up, PDF zoom and download. While
+ * marking up: tools, undo, redo, and 取消 and add-copy unless the top row has them. Buttons sit 4px in, so icons are
+ * 13px from its edges. */
 export function MarkupToolbar({
   editing,
   markable,
@@ -133,9 +132,9 @@ export function MarkupToolbar({
   canRedo: boolean
   onUndo: () => void
   onRedo: () => void
-  ends: ReactNode // 取消 and the copy's button, here where the top row doesn't hold them
+  ends: ReactNode // 取消 and the add-copy button, when the top row doesn't hold them
   zoom?: { value: Zoom; fit: number; onChange: (zoom: Zoom) => void } // a PDF's
-  page?: { at: number; of: number } | null // a PDF's page in view, of how many
+  page?: { at: number; of: number } | null // the PDF page in view, and the page count
 }) {
   const t = useT()
   const Shaped = SHAPES[shape]
@@ -144,7 +143,7 @@ export function MarkupToolbar({
       role="toolbar"
       className="flex max-w-full animate-in items-center gap-1 rounded-full border bg-composer p-1 shadow-[0_2px_8px_rgb(0_0_0/0.04)] duration-200 ease-(--ease-out) fade-in slide-in-from-bottom-1 motion-reduce:slide-in-from-bottom-0"
     >
-      {/* Fades in afresh as the bar turns from previewing to marking up and back. */}
+      {/* Fades in again whenever the bar switches between previewing and marking up. */}
       <div
         key={editing ? "tools" : "preview"}
         className="flex animate-in items-center gap-1 duration-200 ease-(--ease-out) fade-in"

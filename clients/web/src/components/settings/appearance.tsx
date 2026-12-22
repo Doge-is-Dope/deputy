@@ -35,8 +35,8 @@ import { Group, Row, Rows } from "@/components/settings/layout"
 
 const MODES: Mode[] = ["system", "light", "dark"]
 
-/** The app in a mode and theme, in miniature: a message in the theme's accent, its reply, and the composer. Drawn in
-    their own colors, whatever the page is in (index.css works them out again for a subtree with its own). */
+/** The app in miniature, in a given mode and theme: a message in the theme's accent, its reply, and the composer. It
+    is drawn in its own colors whatever the page uses (index.css derives them again for a subtree with its own). */
 function Miniature({ mode, seed }: { mode: Variant; seed: Seed }) {
   return (
     <g data-mode={mode} style={seedStyle(seed)}>
@@ -78,7 +78,6 @@ function Miniature({ mode, seed }: { mode: Variant; seed: Seed }) {
   )
 }
 
-/** A mode in the themes chosen for it. */
 function ModePicture({
   mode,
   themes,
@@ -106,7 +105,7 @@ function ModePicture({
   )
 }
 
-/** A theme by name, beside an "Aa" in its accent on its background. */
+/** A theme's name, beside an "Aa" in its accent on its background. */
 function ThemeName({
   id,
   seed,
@@ -133,8 +132,7 @@ function ThemeName({
   )
 }
 
-/** Under its heading on the general page: light or dark, then the theme of the mode the page is in, a theme from the
-    list, and its three colors one by one. */
+/** The mode, then the theme for the current mode and its three colors. */
 export function Appearance() {
   const t = useT()
   const { mode, resolved, themes } = useAppearance()
@@ -147,7 +145,6 @@ export function Appearance() {
   return (
     <Group title={t.settings.appearance}>
       <Rows>
-        {/* The picture chosen is ringed, each named under it. */}
         <Row label={t.settings.mode}>
           <RadioGroup
             aria-label={t.settings.mode}
@@ -160,7 +157,7 @@ export function Appearance() {
                 key={value}
                 className="flex cursor-pointer flex-col gap-1.5 text-center text-xs text-muted-foreground has-data-checked:text-foreground"
               >
-                {/* Named for itself too: the radio is not a native input, so the label around it does not name it. */}
+                {/* Labelled directly too: the radio isn't a native input, so the surrounding label doesn't name it. */}
                 <Radio.Root
                   value={value}
                   aria-label={t.settings.modes[value]}
@@ -203,7 +200,7 @@ export function Appearance() {
             </SelectContent>
           </Select>
         </Row>
-        {/* The theme's three colors, one by one, folded away: most choose a theme and stop there. */}
+        {/* Folded away, since most users stop at picking a theme. */}
         <Collapsible>
           <CollapsibleTrigger className="group flex min-h-14 w-full items-center justify-between gap-6 text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
             {t.settings.customColors}
@@ -226,8 +223,7 @@ export function Appearance() {
   )
 }
 
-/** A color as a swatch and its hex code: the swatch opens the system's color picker, and
-    the code can be typed, taking effect once it is six digits. */
+/** A swatch (opening the system's color picker) and its hex code, which applies once it has six digits. */
 function ColorField({
   label,
   value,

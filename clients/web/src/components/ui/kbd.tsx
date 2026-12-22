@@ -1,8 +1,8 @@
 import * as React from "react"
 import { cn } from "cn"
 
-/** `row`: in a sidebar or menu row, 24 tall and 4 from the row's edges, so its corners are concentric with the row's; the
- * negative margin keeps a row with padding at its own height. */
+/** `row`: inside a sidebar or menu row, 24px tall and 4px from the row's edges, so its corners are concentric with
+ * the row's. The negative margin keeps a padded row at its own height. */
 function Kbd({
   className,
   row = false,

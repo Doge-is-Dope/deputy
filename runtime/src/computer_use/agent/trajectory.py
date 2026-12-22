@@ -1,8 +1,5 @@
-"""Append-only run log: model messages, usage, actions and screenshot files, kept by the run store.
-
-A run records a turn of the main agent or a task it handed over. Main-agent events carry agent="main"; a task's
-agent's are untagged. A thread is named after its first turn's id, and a session after the id of the turn that began
-it."""
+"""Append-only run log of one main-agent turn or one task: messages, usage, actions and screenshot files. Main-agent
+events carry agent="main"; a task agent's have no agent field. A thread's id is its first turn's id."""
 
 import base64
 import uuid
@@ -14,11 +11,12 @@ from langchain_core.messages import AIMessage, BaseMessage, ToolMessage, message
 from computer_use.agent.failures import error_code
 from computer_use.agent.catalog import MODELS
 from computer_use.agent.usage import cost_breakdown, no_tokens, usage_of
-from computer_use.events import NoteCode, NoteData, NoteEvent, PlanSnapshot
+from computer_use.events import CREATE_LINUX_COMPUTER, NoteCode, NoteData, NoteEvent, PlanSnapshot
+from computer_use.replies import reply_text, web_searches, web_sources
 from computer_use.storage import FORMAT, MAIN, TASK, TURN, RunId, Runs
 from computer_use.tools.common import extension_of, is_media, is_screenshot
 
-Listener = Callable[[RunId, dict], None]  # called with a run's id and each event as it is written
+Listener = Callable[[RunId, dict], None]  # called with each event as it is written
 
 
 def text_of(message) -> str:
@@ -30,21 +28,20 @@ def text_of(message) -> str:
 
 
 class Trajectory:
-    """A run's log as it is written: `open` makes the run in the store, then each method appends one event."""
+    """A run's log while it is written. Each method appends one event."""
 
     def __init__(self, store: Runs, run: RunId, listeners: Sequence[Listener] = ()):
         self.store = store
         self.run = run
         self.listeners = listeners
-        # The task agent's actions, then the main agent's.
-        self.actions, self.main_actions = 0, 0
-        self.cut_calls = 0  # model calls a stop cut off, whose usage never came
-        # Tokens by (agent name, model), in the order first used; and the model and name each agent works with now.
+        self.actions, self.main_actions = 0, 0  # the task agent's, the main agent's
+        self.cut_calls = 0  # model calls cut off by a stop, whose usage never arrived
+        # Tokens by (agent name, model) in the order first used.
         self.agent_tokens: dict[tuple[str, str], dict[str, int]] = {}
         self.models: dict[str | None, str] = {}
         self.names: dict[str | None, str] = {MAIN: MAIN}
-        self.recorded: set[str] = set()  # ids of the messages written
-        self.files: set[str] = set()
+        self.recorded: set[str] = set()  # ids of messages already written
+        self.thread = run  # set by start; media is stored once per conversation
 
     @classmethod
     async def open(cls, store: Runs, listeners: Sequence[Listener] = ()) -> "Trajectory":
@@ -62,13 +59,12 @@ class Trajectory:
         self, goal: str, thread: str | None, model: str, main_model: str, computers: Sequence[str] = (),
         approvals: str = "ask", project: str | None = None, session: str | None = None, sent: float | None = None,
     ) -> None:
-        """A turn's log. `goal` is the user's message that began the session, "" for a later turn. Both agents' models
-        are recorded since a model's reasoning carries over only within its family; `computers` are the saved computers
-        the message names, by id; `approvals` is how the user chose
-        to have steps approved as the session started, which they may change while it works (each `confirm` says how
-        it was). `sent` is when a message that waited for this run came."""
+        """Start a turn's log. `goal` is the session's first message, or "" for a later turn. Both agents' models are
+        recorded, since reasoning carries over only within a model family. `approvals` is the setting at session
+        start; each `confirm` records it again. `sent` is when a message that waited for this run arrived."""
+        self.thread = thread or self.run
         self._write({
-            "type": "start", "v": FORMAT, "kind": TURN, "run": self.run, "thread": thread or self.run,
+            "type": "start", "v": FORMAT, "kind": TURN, "run": self.run, "thread": self.thread,
             "session": session or self.run, "goal": goal, "model": model, "main_model": main_model,
             "computers": list(computers), "approvals": approvals, "project": project, "user": self.store.user,
             **({"sent": sent} if sent is not None else {}),
@@ -76,61 +72,47 @@ class Trajectory:
 
     def start_task(self, thread: str, session: str, parent: str, id: str, agent: str, brief: str, title: str,
                    holds: str | None = None) -> None:
-        """A task's log, started by the turn `parent`; `id` is the task's id there, `holds` what it holds (a desktop)."""
+        """Start a task's log. `id` is its id in the session; `holds` is what it holds (a desktop)."""
+        self.thread = thread
         self._write({
             "type": "start", "v": FORMAT, "kind": TASK, "run": self.run, "thread": thread, "session": session,
             "parent": parent, "id": id, "agent": agent, "goal": brief, "title": title, "user": self.store.user,
             **({"holds": holds} if holds else {}),
         })
 
-    def _named(self, agent: str | None, name: str) -> str:
-        """Files are named after the action they come with: the main agent's apart from the task agent's."""
-        return f"main-{self.main_actions:03d}-{name}" if agent == MAIN else f"{self.actions:03d}-{name}"
-
-    def _free(self, name: str) -> str:
-        """Reserves a free file name: two screenshots can share a step name."""
-        free, n = name, 1
-        while f"{free}.png" in self.files:
-            n += 1
-            free = f"{name}_{n}"
-        self.files.add(f"{free}.png")
-        return free
-
-    async def _record(self, message: BaseMessage, name: str) -> dict:
-        """The message as the model gets it, each image or file saved as a file named after `name`; names are reserved
-        before any write. A message without an id gets one first, so the graph keeps it instead of assigning another.
-        """
+    async def _record[M: BaseMessage](self, message: M) -> M:
+        """The message as logged: each image or file kept once in the conversation, named by its content, and the block
+        left with that name in place of its bytes. A message without an id gets one first, so the graph keeps it
+        instead of assigning another."""
         message.id = message.id or str(uuid.uuid4())
         self.recorded.add(message.id)
-        record = message_to_dict(message)
-        content = record["data"].get("content")
-        images = [index for index, block in enumerate(content) if is_media(block)] if isinstance(content, list) else []
-        name = self._free(name) if images else name
-        files = []
-        for number, index in enumerate(images, 1):
-            block = content[index]
-            extension = extension_of(block)
-            file = f"{name}.{extension}" if number == 1 else f"{name}-{number}.{extension}"
-            self.files.add(file)
-            files.append((file, base64.b64decode(block["base64"])))
-            content[index] = {key: value for key, value in block.items() if key != "base64"} | {"file": file}
-        for file, data in files:
-            await self.store.put_file(self.run, file, data)
-        return record
+        if not isinstance(message.content, list) or not any(is_media(block) and "base64" in block for block in message.content):
+            return message
+        blocks = []
+        for block in message.content:
+            if is_media(block) and "base64" in block:
+                file = await self.store.keep(self.thread, base64.b64decode(block["base64"]), extension_of(block))
+                block = {key: value for key, value in block.items() if key != "base64"} | {"file": file}
+            blocks.append(block)
+        return message.model_copy(update={"content": blocks})
 
-    async def input(self, message: BaseMessage, name: str, agent: str | None = None) -> None:
-        """A message an agent was given; what the user attached to it is named for the page in `attachments`."""
-        record = await self._record(message, self._named(agent, name))
-        content = record["data"].get("content")
+    async def input(self, message: BaseMessage, agent: str | None = None, usage: dict[str, int] | None = None) -> BaseMessage:
+        """Log a message an agent was given, listing the user's attachments for the page, and the tokens of a model call
+        that wrote it (a summary). Returns it as logged."""
+        message = await self._record(message)
+        if usage is not None:
+            self._count(usage, agent)
         attached = [
             {"file": block["file"], "name": block["filename"]}
-            for block in (content if isinstance(content, list) else []) if is_media(block) and "filename" in block
+            for block in (message.content if isinstance(message.content, list) else [])
+            if is_media(block) and "filename" in block
         ]
-        self._event("input", agent, message=record, **({"attachments": attached} if attached else {}))
+        self._event("input", agent, message=message_to_dict(message), **({"attachments": attached} if attached else {}),
+                    **({"usage": usage} if usage is not None else {}))
+        return message
 
     def uses(self, model: str, agent: str | None = None, name: str | None = None) -> None:
-        """The model an agent works with from here on, by which its tokens are priced; a subagent is `name`d as in the
-        settings."""
+        """Set the model that prices an agent's tokens from now on. `name` is a subagent's settings name."""
         self.models[agent] = model
         if name:
             self.names[agent] = name
@@ -145,8 +127,7 @@ class Trajectory:
         return {kind: sum(tokens[kind] for tokens in self.agent_tokens.values()) for kind in no_tokens()}
 
     def by_agent(self) -> list[dict]:
-        """Each agent's tokens with each model, in the order first used, and what they cost (None without a known
-        price)."""
+        """Each agent's tokens per model, in first-use order, with cost (None if the price is unknown)."""
         return [
             {"agent": name, "model": model, "usage": tokens,
              "cost": cost_breakdown(tokens, MODELS[model].price) if model in MODELS else None}
@@ -155,13 +136,11 @@ class Trajectory:
 
     def end(self, stop_reason: str, summary: str, error: Exception | None = None, *, by: str | None = None,
             agent_stop_reason: str | None = None) -> None:
-        """How the run ended, with the tokens used and, when prices are known and no call was cut off by a stop, what
-        they cost. A failed run records the exception and its code; a task records who stopped it (`by`) and how its
-        agent ended (`agent_stop_reason`), once it has."""
+        """Log how the run ended, with tokens and cost (None if a price is unknown or a stop cut off a call)."""
         agents = self.by_agent()
         costs = [each["cost"] for each in agents]
         cost = None if self.cut_calls or None in costs else {
-            kind: sum(each[kind] for each in costs) for kind in ("input", "cached", "cache_write", "output")
+            kind: sum(each[kind] for each in costs) for kind in ("input", "cached", "cache_write", "output", "search")
         }
         event = {
             "type": "end", "stop_reason": stop_reason, "summary": summary,
@@ -180,35 +159,31 @@ class Trajectory:
         self._write(event)
 
     def title(self, text: str, usage: dict[str, int], seconds: float, model: str) -> None:
-        """The title call's result and cost; it may arrive after the run has ended."""
+        """Log the title call's result and cost, which may arrive after the run has ended."""
         price = MODELS[model].price if model in MODELS else None
         self._write({"type": "title", "text": text, "usage": usage, "seconds": round(seconds, 2),
                      "model": model, "cost": cost_breakdown(usage, price) if price else None})
 
     def plan(self, snapshot: PlanSnapshot) -> None:
-        """The conversation's plan as it stands; like a title, it may arrive after the turn has ended."""
+        """Log the plan; like a title, it may arrive after the turn has ended."""
         self._write({"type": "plan", **snapshot})
 
     def task(self, id: str, agent: str, brief: str, title: str, record: str) -> None:
-        """A task started from this turn; the page shows it at work from its own log, `record`."""
+        """Log a task started from this turn. The page shows its progress from its own log, `record`."""
         self._write({"type": "task", "state": "started", "id": id, "agent": agent, "brief": brief, "title": title,
                      "record": record})
 
     def message(self, id: str, text: str, sent: float, computers: Sequence[str] = ()) -> None:
-        """A message the user sent while the run worked, logged once an agent has read it; `sent` is when it came, and
-        `computers` the saved computers it names, by id."""
+        """Log a message the user sent mid-run, once an agent has read it. `sent` is when it arrived."""
         self._write({"type": "message", "id": id, "text": text, "sent": sent,
                      **({"computers": list(computers)} if computers else {})})
 
     async def confirm(
         self, call: dict, args: dict, consequence: str, png: bytes | None, auto_review: bool = False,
     ) -> str | None:
-        """A step the computer-use agent asked the user to approve, with `auto_review` as the user had it then; returns
-        the screenshot's file name. Not a message the model saw, so it carries none."""
-        screenshot = None
-        if png is not None:
-            screenshot = f"{self._free(self._named(None, 'confirm'))}.png"
-            await self.store.put_file(self.run, screenshot, png)
+        """Log a step awaiting approval, with the `auto_review` setting then. Returns the screenshot's file name. The
+        model never saw this event, so it carries no message."""
+        screenshot = await self.store.keep(self.thread, png, "png") if png is not None else None
         self._event(
             "confirm", None, id=call["id"], tool=call["name"], args=args, consequence=consequence,
             screenshot=screenshot, auto_review=auto_review,
@@ -216,41 +191,42 @@ class Trajectory:
         return screenshot
 
     def review(self, id: str, allow: bool, review: dict) -> None:
-        """What auto review made of the step `id`. Its model is the main agent's, so its tokens count as the main
-        agent's."""
+        """Log auto review's verdict. Its tokens count as the main agent's, whose model it uses."""
         self._count(review.get("usage") or {}, MAIN)
         self._event("review", None, id=id, allow=allow, **review)
 
     def decision(self, id: str, outcome: str, note: str = "", by: str = "") -> None:
-        """How the step `id` was answered: approved, declined (with what the user said), or took_control; `by` is "web",
-        "cli" or "auto" (with its reason as the note)."""
+        """`outcome`: approved, declined or took_control. `by`: "web", "cli" or "auto" (the note is then its reason)."""
         self._event("decision", None, id=id, outcome=outcome, note=note, by=by)
 
     async def model(self, message: AIMessage, agent: str | None = None, cut: bool = False) -> None:
-        """A model's reply. The part of one a stop cut off (`cut`) has no usage: its call was counted by `cut()`."""
+        """Log a model's reply. A partial one (`cut`) has no usage; `cut()` counted its call."""
         calls = [{"name": call["name"], "args": call["args"]} for call in message.tool_calls]
         usage = None if cut else usage_of(message)
         if usage is not None:
             self._count(usage, agent)
-        record = await self._record(message, self._named(agent, "model"))
+        record = message_to_dict(await self._record(message))
         model = {"model": self.models[agent]} if agent in self.models else {}
-        self._event("model", agent, text=message.text, tool_calls=calls, usage=usage, **model, message=record)
+        queries, sources = web_searches(message), web_sources(message)
+        searched = {"searches": queries, "sources": sources} if queries or sources else {}
+        self._event("model", agent, text=reply_text(message), tool_calls=calls, usage=usage, **model, **searched,
+                    message=record)
 
     def cut(self) -> None:
-        """A model call a stop cut off. The provider bills it, but a reply's usage comes only with its end, so the run's
-        cost is not known."""
+        """Count a call cut off by a stop. It is billed, but usage arrives only at a reply's end, so cost is unknown."""
         self.cut_calls += 1
 
-    async def action(self, call: dict, result: ToolMessage, agent: str | None = None) -> None:
-        # Numbered before the record is written: calls of one turn can finish while another writes.
+    async def action(self, call: dict, result: ToolMessage, agent: str | None = None) -> ToolMessage:
+        """Log a tool call's result. Returns it as logged."""
+        # Numbered before the write, since another call in the turn can finish during it.
         if agent == MAIN:
             self.main_actions += 1
             n = self.main_actions
         else:
             self.actions += 1
             n = self.actions
-        record = await self._record(result, self._named(agent, call["name"]))
-        content = record["data"]["content"]
+        result = await self._record(result)
+        content = result.content
         screenshot = next((block["file"] for block in content if is_screenshot(block)), None) if isinstance(content, list) else None
         artifact = result.artifact if isinstance(result.artifact, dict) else {}
         self._event(
@@ -262,7 +238,10 @@ class Trajectory:
             status=getattr(result, "status", "success"),
             reason=artifact.get("reason"),
             **({"answer": artifact["answer"]} if "answer" in artifact else {}),
+            **({"computer": artifact["computer"]} if call["name"] == CREATE_LINUX_COMPUTER and "computer" in artifact
+               else {}),
             result=text_of(result),
             screenshot=screenshot,
-            message=record,
+            message=message_to_dict(result),
         )
+        return result

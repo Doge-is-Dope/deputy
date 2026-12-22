@@ -1,28 +1,30 @@
-"""Where runs' files (screenshots, thumbnails, what the user attached) are kept, apart from their records. Keys are
-users/<user>/runs/<run>/<name>, so a user's or a run's files share a prefix; a file the user uploaded waits under
-users/<user>/uploads/<day>/<upload>/ until a message takes it. LocalFileStore (files.local) keeps them under the data
-folder. Runs and uploads share the instance created by adapters.build_stores."""
+"""Storage for conversations' media (screenshots, thumbnails, attachments) and uploads, apart from the records. Keys
+nest by user, conversation (`thread_key`) or upload day, so each group shares a prefix. LocalFileStore (files.local)
+keeps them under the data folder; adapters.build_stores makes the one instance."""
 
 from typing import Protocol
 
 
-
 class FileStore(Protocol):
-    async def put(self, key: str, data: bytes) -> None:
-        """Stores a file, replacing any with the same key."""
+    async def put(self, key: str, data: bytes) -> None: ...  # replaces any with the same key
 
-    async def get(self, key: str) -> bytes:
-        """A file; FileNotFoundError if missing."""
+    async def exists(self, key: str) -> bool: ...
 
-    async def delete_prefix(self, prefix: str) -> None:
-        """Erases every file under `prefix`, a folder ending in "/" (as `run_key` makes); none is no error."""
+    async def get(self, key: str) -> bytes: ...  # FileNotFoundError if missing
+
+    async def delete_prefix(self, prefix: str) -> None: ...  # a folder path ending in "/"; missing is not an error
 
 
-def run_key(user: str, run: str, name: str = "") -> str:
-    """A run file's key, or without a name the run's prefix."""
-    return f"users/{user}/runs/{run}/{name}"
+def run_key(user: str, run: str) -> str:
+    """The prefix of an older-format run's files, erased with it."""
+    return f"users/{user}/runs/{run}/"
+
+
+def thread_key(user: str, thread: str, name: str = "") -> str:
+    """A conversation's media file key, or its prefix when no name is given."""
+    return f"users/{user}/threads/{thread}/{name}"
 
 
 def upload_key(user: str, day: str, upload: str = "", name: str = "") -> str:
-    """An uploaded file's key, or without a name its folder; without an upload, the day's folder."""
+    """An uploaded file's key; without a name the upload's folder, without an upload the day's."""
     return f"users/{user}/uploads/{day}/" + (f"{upload}/{name}" if upload else "")

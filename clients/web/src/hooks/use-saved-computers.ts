@@ -4,14 +4,14 @@ import { api, type SavedComputer } from "@/lib/api"
 import { store } from "@/lib/store"
 
 type Saved = {
-  saved: SavedComputer[] | null // null until the first answer
-  failed: boolean // the last load did not reach the runtime
+  saved: SavedComputer[] | null
+  failed: boolean
 }
 
-// One list for the page: the composer's @ and the settings page see the same computers, and an edit shows in both.
+// One list, so the composer's @ and the settings page show the same computers.
 const state = store<Saved>({ saved: null, failed: false })
 
-/** Load the user's saved computers again; the list keeps what it had if the runtime cannot be reached. */
+/** If the runtime can't be reached, the list keeps what it had. */
 function reload() {
   api.computers().then(
     ({ items }) => state.set({ saved: items, failed: false }),
@@ -19,7 +19,7 @@ function reload() {
   )
 }
 
-/** The user's saved computers (null until loaded) and whether the last load failed; loaded as the first user mounts. */
+/** Null until loaded; the first caller to mount loads them. */
 export function useSavedComputers(): Saved & { reload: () => void } {
   const { saved, failed } = useSyncExternalStore(state.subscribe, state.get)
   useEffect(() => {

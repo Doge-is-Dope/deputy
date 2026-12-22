@@ -18,8 +18,8 @@ import { agentName, effortName, modelName } from "@/lib/format"
 import { useT } from "@/lib/i18n"
 import { Group, Note, Row, Rows, Section } from "@/components/settings/layout"
 
-// The agents whose models are chosen here, in this order: the main agent's are every other's default. One the runtime
-// adds is shown after them, by its own name.
+// The agents whose models are chosen here, in this order. The main agent's choice is every other agent's default. Any
+// other agent the runtime adds is shown after them, under its own name.
 const AGENTS = ["main", "computer", "coding"]
 
 /** Store model choices in this browser and send them per message (lib/choices.ts).
@@ -58,7 +58,7 @@ export function Model({
         title={t.settings.agents}
         note={t.settings.agentsFollow}
         action={
-          // Its words end on the rows' column: pulled right by its own padding, with no border on that side.
+          // Its text ends on the rows' column: pulled right by its own padding, with no border on that side.
           <Button
             variant="ghost"
             disabled={atDefaults}
@@ -109,8 +109,8 @@ export function Model({
   )
 }
 
-/** Model and effort pickers, as the other settings' menus: each opens over its trigger, the choice in its place.
- * Restricted to supported efforts, and marking the runtime's defaults. */
+/** Model and effort pickers, like the other settings' menus: each opens over its trigger, with the current choice in
+ * place. Efforts are limited to supported ones, and the runtime's defaults are marked. */
 function ModelPicker({
   label,
   choice,
@@ -121,13 +121,13 @@ function ModelPicker({
 }: {
   label: string
   choice: Choice
-  byDefault?: Choice // the runtime's default, marked in the menu; an effort only with its model
+  byDefault?: Choice // the runtime's default, marked in the menu; its effort is marked only with its model
   models: Status["models"]
   efforts: string[]
   onChange: (change: Partial<Choice>) => void
 }) {
   const t = useT()
-  // In the menu only, after the name: the trigger shows the name alone.
+  // Shown in the menu only, after the name. The trigger shows just the name.
   const marked = (isDefault: boolean) =>
     isDefault && (
       <span className="text-muted-foreground">{t.settings.byDefault}</span>
@@ -157,7 +157,7 @@ function ModelPicker({
                 disabled={unavailable !== null}
               >
                 <ProviderIcon model={model} className="size-4" />
-                {/* One line of text, or the row's gap would drop the space " (Default)" starts with. */}
+                {/* One span, or the row's gap would swallow the space that " (Default)" starts with. */}
                 <span>
                   {name}
                   {marked(model === byDefault?.model)}

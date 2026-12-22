@@ -1,4 +1,4 @@
-"""The runtime's entry point: serves the HTTP API every client reaches it through."""
+"""The runtime's entry point. Serves the HTTP API that every client uses."""
 
 import argparse
 import asyncio
@@ -23,9 +23,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def open_to_anyone(settings: Settings, host: str) -> str | None:
-    """Why the runtime will not serve with no sign-in on an address other machines can reach; None when it will.
-    Setting CU_AUTH=none explicitly says the address is reachable only from this machine, as a container's port
-    published on the host's loopback address is; it says nothing for a port published elsewhere (CU_BIND)."""
+    """Why the runtime won't serve without sign-in on an address others can reach, or None. An explicit CU_AUTH=none
+    vouches that only this machine reaches it (a container port on the host's loopback), but not for CU_BIND."""
     if settings.auth != "none":
         return None
     if not loopback(settings.bind):
@@ -38,8 +37,8 @@ def open_to_anyone(settings: Settings, host: str) -> str | None:
 
 
 def signed_in_link(settings: Settings) -> tuple[Settings, str]:
-    """The settings with a token, new each start unless CU_AUTH_TOKEN keeps one, and the page's link that signs in
-    with it: the token is after "#", which a browser never sends, so no server or proxy logs it."""
+    """The settings with a token (new each start unless CU_AUTH_TOKEN), and a sign-in link with it after "#", which
+    browsers never send, so no server or proxy logs it."""
     if settings.auth_token is None or not settings.auth_token.get_secret_value():
         settings = settings.model_copy(update={"auth_token": SecretStr(secrets.token_urlsafe(32))})
     return settings, f"{settings.web_url.rstrip('/')}/#token={settings.auth_token.get_secret_value()}"
@@ -56,8 +55,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Sign in: {link}", flush=True)
     app = create_app(settings, MAX_STEPS)
     try:
-        # proxy_headers off: uvicorn would otherwise take a proxy's X-Forwarded-For for the connection's address, and a
-        # sign-in proxy's header is believed only from the proxy's own (auth.proxy).
+        # Without proxy_headers, uvicorn keeps the connection's address rather than X-Forwarded-For (auth.proxy).
         config = uvicorn.Config(app, host=args.host, port=args.port, access_log=False, proxy_headers=False)
         asyncio.run(uvicorn.Server(config).serve())
     except KeyboardInterrupt:

@@ -1,4 +1,4 @@
-"""The instructions of the model that names conversations."""
+"""Instructions for the model that titles conversations."""
 
 TITLE_PROMPT = """\
 Write a short title for the conversation that opens with the user's message, so the user can recognize it in a \

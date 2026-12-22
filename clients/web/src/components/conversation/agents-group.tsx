@@ -18,11 +18,10 @@ import { type Task } from "@/lib/thread"
 import { AgentIcon } from "@/components/icons"
 import { Thumbnail } from "@/components/conversation/steps"
 
-// The most agents drawn side by side in the line for them all.
+// The most agent icons drawn side by side in the group's line.
 const STACKED = 4
 
-/** A run's agents at work, as one line: their robots side by side, a new one growing in beside the others as it is
- * handed work (index.css grow-in), how many work and for how long; opened, a line per agent, each opened on its own. */
+/** A run's agents as one line: their icons, how many are working and for how long. Opened, one line per agent. */
 export function AgentsGroup({
   tasks,
   run,
@@ -59,8 +58,7 @@ export function AgentsGroup({
   const until = working
     ? now
     : Math.max(...tasks.map((task) => task.ended ?? last ?? task.started))
-  // On the computer now: its latest screen, as a task alone shows it; while folded only, since opened, the agent's own
-  // line shows it.
+  // The computer agent's latest screen, only while folded, since its own line shows it when opened.
   const computer =
     working && !full
       ? tasks.find(
@@ -70,12 +68,12 @@ export function AgentsGroup({
   const liveShot = computer?.entries.findLast(
     (entry) => entry.kind === "step" && entry.step.action?.screenshot
   )
-  // Working, the agents still at it (the ones done are counted after it); done, all of them.
+  // While working, the agents still at it; once done, all of them.
   const count = working ? running : tasks.length
   const title = working
     ? t.run.agents.working(count)
     : t.run.agents.worked(count)
-  // The words around the count, which pops in on its own.
+  // The count pops in separately.
   const [before, after] = title.split(String(count))
   return (
     <Trace className="arrive-line gap-0">
@@ -99,7 +97,7 @@ export function AgentsGroup({
                 </span>
               </TraceIcon>
               <TraceTitle>
-                {/* The words rise into place as they change; the count, keyed by itself, pops its digits in. */}
+                {/* The words rise into place when they change. The count has its own key, so its digits pop in. */}
                 <span
                   key={String(working)}
                   className={cn("reveal", working && "shimmer")}

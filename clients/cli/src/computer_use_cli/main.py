@@ -10,13 +10,14 @@ from pathlib import Path
 from computer_use_cli import render
 from computer_use_cli.client import MAX_FILES, ApiError, Client, Follow, desktop_of
 
-# Exit codes: the computer-use agent replied; `status --idle` found the runtime busy; the task ended another way, the
-# desktop was not used, or the command could not run; the run was stopped.
+# Exit codes. REPLIED: the computer-use agent replied. BUSY: `status --idle` found the runtime busy, or a computer
+# did not connect. OTHER: any other ending, an unused desktop, or a command that could not run. STOPPED: the run was
+# stopped.
 REPLIED, BUSY, OTHER, STOPPED = 0, 1, 2, 130
 
 
 def choices(main: list[str] | None, computer: list[str] | None) -> dict[str, dict[str, str]] | None:
-    """The agents' models and efforts as `--main MODEL [EFFORT]` and `--computer MODEL [EFFORT]` give them."""
+    """Turn `--main MODEL [EFFORT]` and `--computer MODEL [EFFORT]` into the per-agent choices the runtime takes."""
     agents = {}
     for agent, spec in (("main", main), ("computer", computer)):
         if spec:
@@ -27,7 +28,6 @@ def choices(main: list[str] | None, computer: list[str] | None) -> dict[str, dic
 
 
 def refused(error: ApiError, thread: str | None = None) -> int:
-    """Say why a message was not taken."""
     reason, holder = error.body.get("reason"), error.body.get("run")
     if error.status == 409 and reason == "conversation":
         print(f"Not started: this conversation has a run in progress: {holder or 'one that is starting'}.",
@@ -41,9 +41,9 @@ def refused(error: ApiError, thread: str | None = None) -> int:
 
 
 def follow(client: Client, run: str) -> int:
-    """Show what the session `run` began logs until it is quiet (its turns' and its tasks' logs), then the main agent's
-    last reply and how its last desktop task ended, from that task's own log: one the user stopped wakes no turn to say
-    so. Ctrl-C stops the conversation's session, and its end is still shown; a second Ctrl-C leaves without waiting."""
+    """Print the logs of the session `run` started until they go quiet, then the main agent's last reply and how the
+    last desktop task ended. That comes from the task's own log, since a stopped task wakes no turn to report it.
+    Ctrl-C stops the session and still shows its end; a second Ctrl-C exits without waiting."""
     feed, starts, end, desktop, stopping = Follow(client, run), {}, None, None, False
     while True:
         try:
@@ -84,7 +84,6 @@ def follow(client: Client, run: str) -> int:
 
 def send(client: Client, goal: str, args: argparse.Namespace, thread: str | None = None, project: str | None = None,
          attach: list[Path] | None = None) -> int:
-    """Send a goal to the agent, with the files `attach` names, and follow the run it starts."""
     if attach and len(attach) > MAX_FILES:
         print(f"Not started: a message takes at most {MAX_FILES} files", file=sys.stderr)
         return OTHER
@@ -114,13 +113,10 @@ def send(client: Client, goal: str, args: argparse.Namespace, thread: str | None
 
 
 def cmd_run(client: Client, args: argparse.Namespace) -> int:
-    """A goal for the agent, naming the --desktop computer if given: the main agent judges what it needs, handing desktop
-    work to the computer-use agent and checking the result."""
     return send(client, args.goal, args, thread=args.thread, project=args.project, attach=args.attach)
 
 
 def cmd_resume(client: Client, args: argparse.Namespace) -> int:
-    """Send a run's message again, in its conversation: the given run, or the latest."""
     run = args.run or next((each["latest"]["id"] for each in client.conversations(1)), None)
     if run is None:
         print("No runs in the supported log format to continue.", file=sys.stderr)
@@ -170,7 +166,6 @@ def cmd_return(client: Client, args: argparse.Namespace) -> int:
 
 
 def answer(client: Client, decision: str, note: str, desktop: str | None) -> int:
-    """Answer the step a run waits for the user to approve on the desktop, as the web page does."""
     on = desktop_of(client.status(), desktop)
     pending = on.get("approval")
     if pending is not None:
@@ -212,39 +207,62 @@ def cmd_status(client: Client, args: argparse.Namespace) -> int:
     return BUSY if args.idle and busy else 0
 
 
+def unusable(desktop: dict) -> str:
+    """Why a saved computer cannot connect here (a reason code), as a sentence; "" if it can."""
+    return f" It cannot connect here: {desktop['reason']}." if desktop.get("reason") else ""
+
+
 def cmd_desktops(client: Client, args: argparse.Namespace) -> int:
     listed = client.desktops()
     for each in listed["items"]:
         mark = "*" if each["id"] in listed["connected"] else " "
+        how = " ".join(part for part in (each.get("os"), each["kind"], each["address"]) if part)
         saved = ", password saved" if each["has_password"] else ""
-        print(f"{mark} {each['id']}: {each['name']} ({each['kind']} {each['address']}{saved})")
+        print(f"{mark} {each['id']}: {each['name']} ({how}{saved}){unusable(each)}")
     print(f"Connected: {', '.join(listed['connected']) or 'none'}")
     return 0
 
 
 def cmd_save_desktop(client: Client, args: argparse.Namespace) -> int:
-    """Save a computer. Its secrets are read from stdin, never taken as arguments: with --password, the password on
-    the first line; with --tools-url, the Windows Tools URL on the next."""
+    """Save a computer, keeping its kind: a new id is a remote one, and only create-desktop makes a local one.
+    Secrets come from stdin, never arguments: the password first, then the Windows Tools URL."""
     fields = {key: value for key, value in (
-        ("name", args.name), ("kind", args.kind), ("address", args.address), ("username", args.user),
+        ("name", args.name), ("address", args.address), ("username", args.user),
         ("domain", args.domain)) if value is not None}
     if args.password:
         fields["password"] = sys.stdin.readline().rstrip("\n")
     if args.tools_url:
         fields["tools_url"] = sys.stdin.readline().strip()
     saved = client.save_desktop(args.id, fields)
-    print(f"Saved {saved['id']}: {saved['name']}.")
+    print(f"Saved {saved['id']}: {saved['name']}.{unusable(saved)}")
     return 0
 
 
-def cmd_connect(client: Client, args: argparse.Namespace) -> int:
-    connected = client.connect(args.id)
-    status = connected["status"]
+def cmd_create_desktop(client: Client, args: argparse.Namespace) -> int:
+    """Create a Linux computer on the runtime's host; it starts when connected."""
+    made = client.create_desktop({"kind": "local", **({"name": args.name} if args.name else {})})
+    print(f"Created {made['id']}: {made['name']}.{unusable(made)}")
+    return connect(client, made["id"], made=True) if args.connect else 0
+
+
+def connect(client: Client, id: str, made: bool = False) -> int:
+    """Connect a saved computer. Refused or not signed in, it says why (with the reason code) and exits BUSY."""
+    try:
+        status = client.connect(id)["status"]
+    except ApiError as error:
+        if error.status == 0:
+            raise
+        status = {"connected": False, "detail": str(error), "reason": error.body.get("reason")}
     if status["connected"]:
-        print(f"Connected {connected['connected']}.")
+        print(f"Connected {id}.")
         return 0
-    print(f"{connected['connected']} did not connect: {status['detail']}")
-    return 1
+    why = f" ({status['reason']})" if status.get("reason") else ""
+    print(f"{f'Created {id}, not started' if made else f'{id} did not connect'}: {status['detail']}{why}")
+    return BUSY
+
+
+def cmd_connect(client: Client, args: argparse.Namespace) -> int:
+    return connect(client, args.id)
 
 
 def cmd_disconnect(client: Client, args: argparse.Namespace) -> int:
@@ -254,8 +272,7 @@ def cmd_disconnect(client: Client, args: argparse.Namespace) -> int:
 
 
 def cmd_agents(client: Client, args: argparse.Namespace) -> int:
-    """List every agent at work, in every conversation, by the log `stop` takes: which agent, for how long, and the
-    task it was handed."""
+    """List every agent at work: its log id (which `stop` takes), the agent, how long it has run, and its task."""
     rows = []
     for item in client.status()["running"]:
         for task in item.get("tasks", []):
@@ -271,7 +288,6 @@ def cmd_agents(client: Client, args: argparse.Namespace) -> int:
 
 
 def cmd_stop(client: Client, args: argparse.Namespace) -> int:
-    """Stop one agent at work, by its log as `agents` lists it; the others and the main agent go on."""
     try:
         client.stop_run(args.run)
     except ApiError as error:
@@ -284,7 +300,6 @@ def cmd_stop(client: Client, args: argparse.Namespace) -> int:
 
 
 def cmd_export(client: Client, args: argparse.Namespace) -> int:
-    """Write the logs of the session a run began, its turns' and its tasks', each in a folder of its own."""
     events, files = client.export_session(args.run, Path(args.folder))
     print(f"Wrote {args.run} to {args.folder}: {len(events)} events, {len(files)} files.")
     return 0
@@ -301,6 +316,7 @@ COMMANDS = {
     "status": cmd_status,
     "desktops": cmd_desktops,
     "save-desktop": cmd_save_desktop,
+    "create-desktop": cmd_create_desktop,
     "connect": cmd_connect,
     "disconnect": cmd_disconnect,
     "agents": cmd_agents,
@@ -349,21 +365,22 @@ def build_parser() -> argparse.ArgumentParser:
     status = sub.add_parser("status", help="Who has each connected computer and which runs are going")
     status.add_argument("--idle", action="store_true",
                         help="exit 1 unless no run is going and the agent has control: safe to restart the runtime")
-    sub.add_parser("desktops", help="List the saved computers and which are connected")
-    save = sub.add_parser("save-desktop", help="Save a computer the agent can work on")
+    sub.add_parser("desktops", help="List the saved computers, which are connected, and why one cannot connect")
+    save = sub.add_parser("save-desktop", help="Save a Windows computer the agent can work on, or rename one")
     save.add_argument("id", help="lowercase letters, digits and dashes, e.g. office-pc")
     save.add_argument("--name")
-    save.add_argument("--kind", choices=["rdp", "x11"])
-    save.add_argument("--address", help="rdp: host[:port]; x11: the display, e.g. :99")
+    save.add_argument("--address", help="host[:port]")
     save.add_argument("--user")
     save.add_argument("--domain")
     save.add_argument("--password", action="store_true", help="read the password from stdin")
     save.add_argument("--tools-url", action="store_true",
                       help="read the Windows Tools URL from stdin, after the password when both are given")
-    connect = sub.add_parser("connect", help="Connect a saved computer")
-    connect.add_argument("id")
-    disconnect = sub.add_parser("disconnect", help="Disconnect a connected computer")
-    disconnect.add_argument("id")
+    create = sub.add_parser("create-desktop", help="Create a Linux computer on the runtime's host")
+    create.add_argument("--name", help="(default: one the runtime picks; numbered if taken)")
+    create.add_argument("--connect", action="store_true", help="start it once created")
+    sub.add_parser("connect", help="Connect a saved computer; a created one starts").add_argument("id")
+    sub.add_parser("disconnect", help="Disconnect a computer; a created one stops, keeping its files") \
+        .add_argument("id")
     sub.add_parser("agents", help="List the agents at work, by the id stop takes")
     stop = sub.add_parser("stop", help="Stop one agent at work; the others and the main agent go on")
     stop.add_argument("run", help="the agent's id, as agents lists it")
@@ -378,7 +395,8 @@ def main(argv: list[str] | None = None, client: Client | None = None) -> int:
     try:
         return COMMANDS[args.command](client or Client(args.api), args)
     except (ApiError, ValueError) as error:
-        print(f"{error}", file=sys.stderr)
+        reason = error.body.get("reason") if isinstance(error, ApiError) else None
+        print(f"{error} ({reason})" if reason else f"{error}", file=sys.stderr)
         return OTHER
     except KeyboardInterrupt:
         print("\nStopped.", file=sys.stderr)

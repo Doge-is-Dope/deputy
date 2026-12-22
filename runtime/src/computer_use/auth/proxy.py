@@ -1,5 +1,5 @@
-"""A sign-in proxy in front of the runtime names the user in a header; the runtime believes it only from the proxy's
-own addresses, since anyone else could set it. The address is the connection's own, never a forwarded one."""
+"""A sign-in proxy names the user in a header, trusted only from the proxy's addresses (the connection's own, never a
+forwarded one), since anyone else could set it."""
 
 import ipaddress
 

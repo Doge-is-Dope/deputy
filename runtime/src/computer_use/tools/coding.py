@@ -1,12 +1,9 @@
-"""The coding agent's tools: bash, write_file and view_image in the conversation's folder on the code runner; and what
-the user attached, put in that folder for it."""
+"""The coding agent's tools, working in the conversation's folder on the code runner, and where it finds the attachments
+there."""
 
-import asyncio
 import base64
 import io
 import logging
-from collections.abc import Sequence
-from functools import partial
 from typing import Annotated
 
 from langchain_core.messages import ToolMessage
@@ -15,6 +12,7 @@ from PIL import Image
 from pydantic import Field
 
 from computer_use.files.media import IMAGE_MIME, MAX_IMAGE_SIDE, MAX_MEDIA_BYTES
+from computer_use.dropoff import Load
 from computer_use.sandbox import ATTACHMENTS_DIR, CodeRunner
 from computer_use.tools.common import CallId
 
@@ -23,61 +21,23 @@ logger = logging.getLogger(__name__)
 RUN_SECONDS = 120
 
 
-class Attached:
-    """What the user attached, put in the conversation's folder under ATTACHMENTS_DIR. The session's own message's files
-    (`media`) replace any of their names, as soon as the message is stored (`put_new`). Each earlier one (in `logs`,
-    read from the run's `files`) is put where the folder lacks that revision, as after the folder expired on the
-    runner, once a coding task starts (`place`): a session with neither never asks the runner. Of files with one
-    name, the latest.
+class RunnerDropOff:
+    """Where the coding agent finds the attachments: under ATTACHMENTS_DIR in its working folder. It only places:
+    the coding agent links the files it makes itself."""
 
-    A file is put once: it waits in `new` or `earlier` until it is there. One the folder or the store turns away is
-    left out: the coding agent finds it missing and says so. CodeRunnerError leaves it, and those after it, to be
-    tried again."""
+    def __init__(self, runner: CodeRunner):
+        self.runner = runner
 
-    def __init__(self, runner: CodeRunner, files, thread: str, logs: Sequence, media: Sequence[dict], run: str):
-        self.runner, self.files, self.thread, self.run = runner, files, thread, run
-        self.new = [(block["filename"], partial(self._put_new, block)) for block in media]
-        self.earlier = []
-        names = {name for name, _ in self.new}
-        for log in reversed(logs):
-            for event in reversed(log.events):
-                for each in event.get("attachments", ()) if event.get("type") == "input" else ():
-                    if each["name"] not in names:
-                        names.add(each["name"])
-                        self.earlier.append((each["name"], partial(self._put_earlier, log.summary.id, each)))
-        self._lock = asyncio.Lock()  # tasks that start together put each file once
-
-    async def put_new(self) -> None:
-        async with self._lock:
-            await self._put(self.new)
-
-    async def place(self) -> None:
-        async with self._lock:
-            await self._put(self.new)
-            await self._put(self.earlier)
-
-    async def _put(self, waiting: list) -> None:
-        while waiting:
-            name, put = waiting[0]
-            try:
-                await put()
-            except (ValueError, FileNotFoundError) as error:
-                logger.warning("Could not put %s in %s's folder: %s", name, self.thread, error)
-            del waiting[0]
-
-    async def _put_new(self, block: dict) -> None:
-        await self.runner.put(self.thread, f"{ATTACHMENTS_DIR}/{block['filename']}", base64.b64decode(block["base64"]), self.run)
-
-    async def _put_earlier(self, log: str, each: dict) -> None:
-        # A filename alone could still hold an older upload after a failed replacement.
-        if not await self.runner.has(self.thread, path := f"{ATTACHMENTS_DIR}/{each['name']}", log):
-            await self.runner.put(self.thread, path, await self.files.get_file(log, each["file"]), log)
+    async def place(self, thread: str, name: str, load: Load) -> str:
+        path = f"{ATTACHMENTS_DIR}/{name}"
+        if not await self.runner.has(thread, path):  # saves reading the file; the runner keeps one put meanwhile
+            await self.runner.put(thread, path, await load())
+        return path
 
 
 def coding_tools(runner: CodeRunner, thread: str, task: str) -> list[BaseTool]:
-    """bash, write_file and view_image for a task (its log's id), in the conversation's folder on the code runner."""
 
-    # Not a docstring: the limit is told from RUN_SECONDS, so the two cannot differ.
+    # A description, not a docstring, so the stated limit can't drift from RUN_SECONDS.
     @tool(description=(
         "Run commands with bash in your working folder; returns the exit code and what they printed, stdout and "
         f"stderr together, cut in the middle when long. A command still running after {RUN_SECONDS} seconds is stopped."
@@ -122,13 +82,13 @@ def coding_tools(runner: CodeRunner, thread: str, task: str) -> list[BaseTool]:
         return ToolMessage(content=[{"type": "text", "text": path}, image], tool_call_id=call_id, name="view_image")
 
     tools = [bash, write_file, view_image]
-    for each in tools:  # a refused or failed command is the agent's to hear and work around
+    for each in tools:  # the agent is told of a refused or failed command so it can work around it
         each.handle_tool_error = True
     return tools
 
 
 def viewable(path: str, data: bytes) -> str:
-    """The image's type, once it is one a model takes and small enough; ToolException saying how to make it so."""
+    """The MIME type if a model accepts the image, else a ToolException saying how to fix it."""
     try:
         with Image.open(io.BytesIO(data), formats=tuple(IMAGE_MIME)) as image:
             kind, size = image.format, image.size

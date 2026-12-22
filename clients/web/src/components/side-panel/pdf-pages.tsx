@@ -11,13 +11,12 @@ import worker from "pdfjs-dist/build/pdf.worker.min.mjs?url"
 import { Spinner } from "@/components/ui/spinner"
 import { useT } from "@/lib/i18n"
 
-/** The document, read by pdf.js, which loads the first time a PDF is shown: most visits never need it. A copy of the
- * bytes goes, as pdf.js takes what it is given. */
+/** Opens the document with pdf.js, loaded on first use. It gets a copy of the bytes, since pdf.js takes the buffer. */
 async function read(data: ArrayBuffer) {
   const pdfjs = await import("pdfjs-dist")
   pdfjs.GlobalWorkerOptions.workerSrc = worker
-  // What it reads besides the PDF (vite.config.ts): without it, Chinese in fonts the file does not carry and scanned
-  // pages (JPEG 2000, JBIG2) come out blank.
+  // Data pdf.js reads besides the PDF (see vite.config.ts). Without it, Chinese in fonts the file doesn't embed and
+  // scanned pages (JPEG 2000, JBIG2) come out blank.
   const at = (folder: string) =>
     new URL(`${import.meta.env.BASE_URL}pdfjs/${folder}/`, location.href).href
   return pdfjs.getDocument({
@@ -30,30 +29,28 @@ async function read(data: ArrayBuffer) {
   })
 }
 
-/** How large the pages are shown: as wide as the panel, or a share of their printed size. */
+/** How large the pages are shown: as wide as the panel, or a percentage of their printed size. */
 export type Zoom = "fit" | number
 
-// Where each PDF was left, by its tab: its zoom and how far it was scrolled. Kept while the page is open, so a tab
-// switched away from (to approve a step on the computer) comes back where it was.
+// Each tab's zoom and scroll, kept while the page is open, so a tab switched away from comes back where it was.
 const left = new Map<string, { zoom: Zoom; top: number; left: number }>()
 const place = (key: string) => left.get(key) ?? { zoom: "fit", top: 0, left: 0 }
 export const zoomOf = (key: string) => place(key).zoom
 export const keepZoom = (key: string, zoom: Zoom) =>
   left.set(key, { ...place(key), zoom })
 
-// A PDF measures in points, 72 to the inch, and the page in CSS pixels, 96 to it: at 100% a page is as large as printed.
+// A PDF measures in points (72 per inch) and the page in CSS pixels (96 per inch), so at 100% a page is printed size.
 const POINT = 96 / 72
 
 type Size = { width: number; height: number } // in points
 
-// A zoom or a panel being dragged wider redraws the pages near the view once it has held still this long; meanwhile
-// what was drawn stretches to the new size, so nothing goes blank.
+// After a zoom or resize, nearby pages redraw once it holds still this long; the old drawing stretches meanwhile.
 const SETTLE_MS = 150
-// The most pixels a page is drawn with: past about this a phone's browser draws nothing at all.
+// The most pixels a page is drawn with. Past about this, a phone's browser draws nothing at all.
 const MOST_PIXELS = 16_000_000
 
-/** One page at `scale` (CSS pixels to its points): drawn in view, blank outside it. Its size is the first
- * page's until it has been read. A new scale draws it again beside what is shown, which it replaces once done. */
+/** One page at `scale` (CSS pixels per point), drawn while in view and blank outside it. Until it has been read, it
+ * takes the first page's size. A new scale draws it again off screen, replacing what is shown once done. */
 function Page({
   doc,
   number,
@@ -73,7 +70,7 @@ function Page({
   const box = useRef<HTMLDivElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
   const [own, setOwn] = useState<Size | null>(null)
-  // In view; drawn at least once since it entered; failed to draw.
+  // Whether it is in view, has drawn at least once since it entered, and failed to draw.
   const [visible, setVisible] = useState(false)
   const [drawn, setDrawn] = useState(false)
   const [broken, setBroken] = useState(false)
@@ -123,7 +120,7 @@ function Page({
         target.getContext("2d")!.drawImage(offscreen, 0, 0)
         setDrawn(true)
       } catch (error) {
-        // Cancelled for a newer drawing, or as it scrolled away; anything else stops its spinner and says so.
+        // Cancelled for a newer drawing, or because it scrolled away. Any other error stops the spinner and says so.
         if (!gone && (error as Error).name !== "RenderingCancelledException")
           setBroken(true)
       } finally {
@@ -132,7 +129,7 @@ function Page({
         page?.cleanup()
       }
     }
-    // At once the first time; after a change of size, once it has held still.
+    // Draw at once the first time. After a size change, wait until it holds still.
     const timer = window.setTimeout(draw, target.width ? SETTLE_MS : 0)
     return () => {
       gone = true
@@ -165,7 +162,7 @@ function Page({
         visible &&
         !drawn && (
           <div className="absolute inset-0 flex items-center justify-center">
-            {/* A page that takes a while (a scan) says it is coming. */}
+            {/* A page that takes a while (a scan) shows a spinner after a moment. */}
             <Spinner className="size-5 animate-in text-neutral-400 delay-300 duration-200 fill-mode-backwards fade-in" />
           </div>
         )
@@ -174,9 +171,8 @@ function Page({
   )
 }
 
-/** A PDF's pages, one under another, as wide as the panel or at `zoom` of their printed size: drawn here, the same in
- * every browser, rather than by a browser's own viewer, which some have not (a phone's). Says what share of the
- * printed size fits the panel (`onFit`), for the zoom's menu, and which page is in view (`onPage`). */
+/** A PDF's pages, one under another, drawn here to look the same everywhere (some phone browsers lack a viewer).
+ * Reports the share of printed size that fits the panel (`onFit`) and the page in view (`onPage`). */
 export function PdfPages({
   data,
   name,
@@ -187,7 +183,7 @@ export function PdfPages({
 }: {
   data: ArrayBuffer
   name: string
-  memory: string // whose place it keeps (zoomOf)
+  memory: string // the key its place is kept under (zoomOf)
   zoom: Zoom
   onFit: (percent: number) => void
   onPage: (page: { at: number; of: number }) => void
@@ -201,7 +197,7 @@ export function PdfPages({
   const [column, setColumn] = useState(0)
   useEffect(() => {
     let gone = false
-    // Its reading, which lets go of the document and its worker once the tab goes.
+    // The loading task. Destroying it when the tab goes releases the document and its worker.
     const task = read(data)
     task
       .then(async (loading) => {
@@ -220,7 +216,7 @@ export function PdfPages({
       void task.then((loading) => loading.destroy()).catch(() => {})
     }
   }, [data])
-  // The room across the panel, less its padding.
+  // The width across the panel, minus its padding.
   useEffect(() => {
     if (!scroller) return
     const observer = new ResizeObserver(([entry]) =>
@@ -235,7 +231,7 @@ export function PdfPages({
   useEffect(() => {
     if (fitPercent) onFit(fitPercent)
   }, [fitPercent, onFit])
-  // Back where it was left once its pages are laid out, and kept as it scrolls.
+  // Restore where it was left once its pages are laid out, and keep that updated as it scrolls.
   const laidOut = !!scroller && fitScale > 0
   useLayoutEffect(() => {
     if (!laidOut) return
@@ -250,8 +246,7 @@ export function PdfPages({
         left: scroller.scrollLeft,
       })
   }
-  // The page across the middle of the view, or the last one begun above it; said only when it changes, as a scroll
-  // fires many times a page.
+  // The page across the middle of the view, or the last one starting above it; reported only when it changes.
   const shownPage = useRef("")
   const showPage = () => {
     const pages = scroller?.firstElementChild?.children
@@ -265,7 +260,7 @@ export function PdfPages({
     shownPage.current = `${at}/${pages.length}`
     onPage({ at, of: pages.length })
   }
-  // Also once laid out, and as a zoom or a wider panel changes the pages' heights.
+  // Also report it once laid out, and when a zoom or a wider panel changes the pages' heights.
   const showPageNow = useEffectEvent(showPage)
   useEffect(() => showPageNow(), [laidOut, zoom, column, doc])
   if (failed)
@@ -284,8 +279,7 @@ export function PdfPages({
   // A wider page in a mixed-size document still has to fit the column.
   const maxWidth = zoom === "fit" ? column : Infinity
   return (
-    // To the panel's edges, so the scroll bars sit at its sides and the pages' shadows are not cut. Wider than the
-    // panel, the pages scroll sideways too, from their left edge.
+    // Reaches the panel's edges, so scrollbars sit at its sides and shadows aren't clipped; wide pages scroll sideways.
     <div
       ref={setScroller}
       onScroll={() => {

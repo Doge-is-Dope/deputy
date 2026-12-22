@@ -15,6 +15,7 @@ from conftest import run_turn
 from conftest import events_of, first_run
 from computer_use.agent.inbox import Inbox
 from conftest import ScriptedModel, delegate, logged, sent_while_pressing, telling, tool_call, use_script
+from computer_use.agent.background import MAX_TASKS
 
 pytestmark = pytest.mark.usefixtures("the_log_is_the_whole_record")
 
@@ -146,8 +147,6 @@ async def test_what_a_task_is_told_as_it_ends_reaches_the_main_agent_as_unread()
 
 
 async def test_tasks_past_the_most_at_once_are_refused_until_one_ends():
-    from computer_use.agent.background import MAX_TASKS
-
     background, done = Background(), asyncio.Event()
 
     async def work(_id, _inbox):

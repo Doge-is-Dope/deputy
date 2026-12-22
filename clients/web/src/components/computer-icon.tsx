@@ -2,8 +2,8 @@ import { cn } from "cn"
 
 import { MonitorIcon } from "@/components/icons"
 
-/** A computer, as a message names it: a screen on a tile in a soft gradient of two hues its id gives, as an avatar's
- * colors come from its name, so each computer keeps its own and two rarely share them. 20 square. */
+/** A computer's icon where a message names it: a screen on a 20px tile with a soft gradient of two hues derived from
+ * its id, so each computer keeps its own colors and two rarely share them. */
 export function ComputerIcon({
   id,
   className,
@@ -28,7 +28,7 @@ export function ComputerIcon({
   )
 }
 
-/** Two neighbouring hues from `id` (FNV-1a), as blue and pink are: one family of colors for each computer. */
+/** Two nearby hues derived from `id` (FNV-1a), like blue and pink: one family of colors per computer. */
 function hues(id: string): [number, number] {
   let hash = 2166136261
   for (const char of id) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619)

@@ -55,18 +55,18 @@ import {
   type Source,
 } from "@/lib/side-panel"
 
-/** What the attachment tabs need from the page: the corner button's, and where a marked-up copy goes. */
+/** What the attachment tabs need from the page: the corner button's setup, and where a marked-up copy goes. */
 export type PanelPlace = {
   phone: boolean
   corner: { expanded: boolean; onExpand: () => void } | { onClose: () => void }
-  // Expanded over the conversation by the user: one button in place of the tabs.
+  // Expanded over the conversation, with one button in place of the tabs.
   expanded: boolean
-  // Why the composer takes no file now, else null.
+  // Why the composer can't take a file now, or null.
   blocked: string | null
-  onAdded: (send: boolean) => void // `send`: ⌘⏎, the message goes with it
+  onAdded: (send: boolean) => void // `send`: ⌘⏎ also sends the message
 }
 
-// Plain text is shown up to this much: enough to read, not a long log laid out at once.
+// Plain text is shown up to this size: enough to read, without laying out a long log at once.
 const TEXT_LIMIT = 256 * 1024
 
 type Loaded =
@@ -76,8 +76,8 @@ type Loaded =
   | { state: "pdf"; data: ArrayBuffer }
   | { state: "text"; text: string; truncated: boolean }
 
-/** The file, fetched once: what is shown is made here, never by the runtime's own answer, which serves anything but a
- * picture to download. A PDF's pages are drawn here (pdf-pages.tsx); words are only ever text. */
+/** Fetches the file once. What is shown is built here, never from the runtime's own response, which serves anything
+ * but a picture as a download. A PDF's pages are drawn here (pdf-pages.tsx), and text is only ever plain text. */
 function useLoaded(url: string | null, kind: "image" | "pdf" | "text") {
   const [loaded, setLoaded] = useState<Loaded>({ state: "loading" })
   const [from, setFrom] = useState(url)
@@ -103,7 +103,7 @@ function useLoaded(url: string | null, kind: "image" | "pdf" | "text") {
       }
       if (kind === "pdf")
         return { state: "pdf", data: await blob.arrayBuffer() } as const
-      // Its size as drawn upright, which the marks are measured in, as the file made from them is.
+      // Its size as drawn upright. The marks are measured in it, as is the file made from them.
       const bitmap = await createImageBitmap(blob)
       const { width, height } = bitmap
       bitmap.close()
@@ -121,9 +121,8 @@ function useLoaded(url: string | null, kind: "image" | "pdf" | "text") {
   return loaded
 }
 
-/** An attachment's tab: the file under the tab row, its bar under it, level with the composer's bottom. A picture
- * can be marked up there, and the marked-up copy added to the message being written (or put in place of the tile it
- * came from). */
+/** An attachment's tab: the file, with its bar level with the composer's bottom. A picture can be marked up and the
+ * copy added to the draft (or put in place of its tile). */
 export function AttachmentView({
   file,
   draft,
@@ -133,12 +132,12 @@ export function AttachmentView({
   file: FileTab
   draft: string
   place: PanelPlace
-  compact: boolean // marking up, 取消 and the copy's button take the top row; the bar holds the tools
+  compact: boolean // while marking up, 取消 and the add-copy button take the top row and the bar holds the tools
 }) {
   const t = useT()
   const { source, markup } = file
   const attachments = useAttachments(draft)
-  // A tile's upload, once it has one: a copy put in its place is shown as soon as it is up.
+  // The tile's upload, once it has one, so a copy put in its place shows as soon as it is uploaded.
   const tile =
     source.kind === "draft"
       ? attachments.list.find((each) => each.key === source.key)
@@ -149,8 +148,8 @@ export function AttachmentView({
       : tile?.id
         ? uploadUrl(tile.id)
         : null
-  // A message's picture is kept as one of the kinds a model reads (attachments.tsx), and a tile says whether it is a
-  // picture; anything else by its name.
+  // A message's picture is stored as one of the image types a model reads (attachments.tsx), and a tile knows whether
+  // it is a picture. Anything else is judged by its name.
   const kind = (
     source.kind === "sent"
       ? /\.(png|jpg|webp)$/.test(source.file)
@@ -159,7 +158,7 @@ export function AttachmentView({
     ? "image"
     : (previewOf(source.name) ?? "text")
   const loaded = useLoaded(url, kind)
-  // Opened from a picture the conversation shows: its small copy stands in, at its shape, until the file has come.
+  // Opened from a picture in the conversation: its small copy stands in, at its shape, until the file has loaded.
   const { thumb } = file
   const picture =
     loaded.state === "image"
@@ -171,7 +170,7 @@ export function AttachmentView({
   const [shape, setShape] = useState<Shape>("rect")
   const [color, setColor] = useState<Color>("red")
   const [busy, setBusy] = useState(false)
-  // A PDF's size, and the share of its printed size that fits the panel.
+  // A PDF's zoom, and the share of its printed size that fits the panel.
   const [zoom, setZoomShown] = useState<Zoom>(() => zoomOf(file.key))
   const setZoom = (next: Zoom) => {
     keepZoom(file.key, next)
@@ -180,7 +179,7 @@ export function AttachmentView({
   const [fit, setFit] = useState(100)
   const [page, setPage] = useState<{ at: number; of: number } | null>(null)
   const editing = markup !== null
-  // A comment still being written goes unkept first: a tap on a button doesn't always take the focus from its field.
+  // Discard a comment still being written first, since tapping a button doesn't always take focus from its field.
   const stage = useRef<{ drop: () => void }>(null)
   const drop = () => stage.current?.drop()
   const now = () => {
@@ -190,15 +189,14 @@ export function AttachmentView({
     )
   }
   const replacing = source.kind === "draft" && tile !== undefined
-  // The name the model receives the picture by, under which the draft holds its comments.
+  // The name the model gets the picture under, which the draft also files its comments under.
   const named = replacing ? tile.name : source.name
 
-  // `send`: the message goes too, as the composer has it then.
+  // `send`: also send the message, as the composer has it at that moment.
   async function commit(send: boolean) {
     const markup = now()
     if (loaded.state !== "image" || !markup || busy) return
-    // Drawn on, it goes as a copy with the strokes and shapes in it; with comments only, as it is: a tile stays as
-    // it was, a message's picture goes again. The comments go as words in the message.
+    // Drawn on, it goes as a copy with the marks in it; with comments only, as is. Comments go as text in the message.
     const strokes = drawnOf(markup.marks)
     const resend = source.kind === "sent"
     const adds = strokes.length > 0 || resend
@@ -213,7 +211,7 @@ export function AttachmentView({
           ? new File([loaded.blob], source.name, { type: loaded.blob.type })
           : null
       setMarkup(file.key, null)
-      // As the composer names it, numbered where another tile has its name.
+      // Named as the composer names it, with a number if another tile has the same name.
       const added = !copy
         ? undefined
         : replacing
@@ -222,7 +220,7 @@ export function AttachmentView({
       const name = added?.name ?? named
       if (resend && added) keepCopy(file.key, added.key)
       if (replacing && added) renameTab(file.key, added.name)
-      // Its comments, those it began with changed or not, in place of those under its name, which follows the copy.
+      // All its comments, changed or not, replace those under its name. For a renamed copy the name moves first.
       editDraft(draft, (text) =>
         withComments(
           replacing ? relabelled(text, named, name) : text,
@@ -242,10 +240,9 @@ export function AttachmentView({
     drop()
     leaveMarkup(file.key)
   }
-  // Esc does what 取消 does, Return what the copy's button does, and ⌘/Ctrl+Return sends the message with it too. From
-  // within the panel only, and not from a field; plain Return on a button presses that button. The panel's menus and
-  // dialogs are drawn outside it. Heard on the document, before the window's keys that answer a held step. A held
-  // key's repeats do nothing: they may come from a press meant for a comment's field, gone once it is kept.
+  // Esc does 取消, Return the add-copy button, ⌘/Ctrl+Return also sends. Only within the panel (its menus and dialogs
+  // render outside) and not from a field. Listens on the document, ahead of the window's held-step keys. Key repeats do
+  // nothing: they may come from a press meant for a comment's field that closed once saved.
   const root = useRef<HTMLDivElement>(null)
   const keys = useEffectEvent((event: KeyboardEvent) => {
     if (
@@ -329,7 +326,7 @@ export function AttachmentView({
       ref={root}
       className="absolute inset-0 flex flex-col bg-background pt-12 md:pt-13"
     >
-      {/* Always there, but on a phone while marking up, where its top row holds 取消 and the copy's button. */}
+      {/* Always shown, except on a phone while marking up, where the top row holds 取消 and the add-copy button. */}
       {!(place.phone && editing) && (
         <CornerButton
           {...("onExpand" in corner
@@ -342,13 +339,13 @@ export function AttachmentView({
             : { label: t.tabs.hide, beside: false, onClick: corner.onClose })}
         />
       )}
-      {/* Marking up where the bar has no room for them: leaving and adding take the top row, the tabs make way. */}
+      {/* With no room in the bar, 取消 and the add-copy button take the top row instead of the tabs. */}
       {compact && editing && (
         <div
           className={cn(
-            // Its room between them lets taps through, to the corner button under it.
+            // The space between them lets taps through to the corner button underneath.
             "pointer-events-none absolute inset-x-0 top-0 z-10 flex h-12 items-center justify-between px-2.5 *:pointer-events-auto md:h-13",
-            // Clear of the corner button and the page's toggle beside it, 4 from it as they are from each other.
+            // Clear of the corner button and the page's toggle beside it, 4px away as they are from each other.
             !place.phone && "md:pr-22 md:pl-2"
           )}
         >
@@ -406,8 +403,7 @@ export function AttachmentView({
           markable={loaded.state === "image"}
           download={{ href: url ?? undefined, name: source.name }}
           onStart={() => {
-            // A message's picture already marked up into the composer: its tile is marked up instead, in its own tab,
-            // so what was drawn and written there stays.
+            // If a message's picture was already marked up into the composer, mark up that tile instead, keeping it.
             const copied =
               source.kind === "sent"
                 ? attachments.list.find((each) => each.key === copyOf(file.key))
@@ -416,7 +412,7 @@ export function AttachmentView({
               ? { kind: "draft", draft, key: copied.key, name: copied.name }
               : null
             if (tab) openFile(tab)
-            // With the comments already written to it, to change them or add more; a message's picture has none yet.
+            // Start with the comments already written for it, to change or add to. A message's picture has none yet.
             setMarkup(tab ? keyOf(tab) : file.key, {
               ...EMPTY,
               marks:

@@ -1,9 +1,9 @@
-"""What the user attaches to a message: each file is uploaded first and waits in the file store until a message names
-it, which turns it into content blocks. An image or a PDF goes to the model as it is; any other file, and a PDF too large
-for a model, only code opens, so the model is told of it instead, a short text one shown whole. With a coding agent,
-every file is also in its working folder (tools.coding). The page sends each image already shrunk to MAX_IMAGE_SIDE, so only
-headers are read here, and a PDF's count of pages: nothing is decoded."""
+"""Attachments: uploaded first, then turned into content blocks by the message that names them. Images and PDFs go to
+the model as they are; other files get a note (with a short text file's text). Tasks that open files get them through
+a drop-off (dropoff.Attached): a coding task in its working folder, a computer task on its computer. The page shrinks images
+to MAX_IMAGE_SIDE, so nothing here decodes them."""
 
+import asyncio
 import base64
 import io
 import json
@@ -11,30 +11,27 @@ import re
 import uuid
 from datetime import date, timedelta
 
-import pypdfium2
 from PIL import Image
 
 from computer_use.files import FileStore, upload_key
 from computer_use.files.media import BINARY, EXTENSION, IMAGES, MAX_IMAGE_SIDE, MAX_MEDIA_BYTES, MEDIA_TYPES, PDF
-from computer_use.sandbox import ATTACHMENTS_DIR
+from computer_use.files.pdf import pages_in
+from computer_use.prompts import notes
 
 MAX_FILES = 5
-# Pages of a PDF that goes to the model, each 1,500 to 3,000 tokens: Anthropic takes 100 to a request whose context is
-# under 1M tokens, 600 above.
-MAX_PAGES = 100
-# Any other file, which only code opens.
+# Largest file only code opens (not an image or a PDF the model reads).
 MAX_KEPT = 20 * 1024 * 1024
-MAX_NAME = 240  # bytes of a file's name
-# A text file this short is shown to the model whole, besides being in the folder.
+MAX_NAME = 240  # longest file name, in bytes
+# Text files up to this size are also shown in full.
 MAX_SHOWN = 100 * 1024
 CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 UPLOAD_ID = re.compile(r"(\d{8})-([0-9a-f]{32})")
-# An upload no message took is erased once this many days old; days further back than KEPT_DAYS are never looked at.
+# Unused uploads are erased after STALE_DAYS; the sweep looks back at most KEPT_DAYS.
 STALE_DAYS, KEPT_DAYS = 2, 30
 
 
 def checked(name: str, mime_type: str, data: bytes) -> str:
-    """The file's name as shown, once its type and size are right; ValueError saying why it cannot go."""
+    """The cleaned file name, after checking type and size; ValueError says why a file is refused."""
     name = shortened(CONTROL.sub("", name.replace("\\", "/").rsplit("/", 1)[-1]).strip())
     if not name or name in (".", ".."):
         raise ValueError("a file needs a name")
@@ -60,31 +57,35 @@ def checked(name: str, mime_type: str, data: bytes) -> str:
 
 
 class Uploads:
-    """Uploaded files waiting for a message, by user. Each sits in a folder of its own under its day, so a taken one
-    and the stale ones are erased by prefix."""
+    """Uploads waiting for a message, per user, in a folder per upload under a folder per day, erased by prefix."""
 
     def __init__(self, files: FileStore):
         self.files = files
-        self.swept: dict[str, date] = {}  # the day each user's stale uploads were last erased
+        self.swept: dict[str, date] = {}  # by user
 
     async def put(self, user: str, name: str, mime_type: str, data: bytes, today: date | None = None) -> str:
-        """Keeps a checked file and returns its id; ValueError if it cannot go. The day's first upload erases stale ones."""
-        # A PDF too large for the model is a file like any: the coding agent reads the pages it needs.
-        mime_type = BINARY if not mime_type or (mime_type == PDF and not model_reads(data)) else mime_type
+        """Stores a checked file and returns its id (ValueError if refused). A day's first upload sweeps stale ones."""
+        # A PDF too large or locked for the model is stored as a plain file; the coding agent reads the pages it needs.
+        pages = None
+        if mime_type == PDF and len(data) > MAX_MEDIA_BYTES:
+            mime_type = BINARY
+        elif mime_type == PDF and data.startswith(b"%PDF-"):
+            pages = await asyncio.to_thread(pages_in, data)
+            if not pages:
+                mime_type = BINARY
         name = checked(name, mime_type, data)
         today = today or date.today()
         day, upload = today.strftime("%Y%m%d"), uuid.uuid4().hex
-        meta = json.dumps({"name": name, "mime_type": mime_type}).encode()
+        meta = json.dumps({"name": name, "mime_type": mime_type or BINARY, "pages": pages}).encode()
         await self.files.put(upload_key(user, day, upload, "meta.json"), meta)
         await self.files.put(upload_key(user, day, upload, "data"), data)
         await self.sweep(user, today)
         return f"{day}-{upload}"
 
-    async def blocks(self, user: str, ids, coding: bool) -> list[dict]:
-        """The content blocks of the uploads a message names, each file named by its `filename`, unique in the
-        message, and by a text ahead of it for the model, which reads no block's file name; ValueError if one is not
-        there or cannot go. With a `coding` agent each file is also in its folder, under ATTACHMENTS_DIR, and the model is
-        told so; without one, a file only code opens cannot go."""
+    async def blocks(self, user: str, ids, opener: bool) -> list[dict]:
+        """Content blocks for the uploads a message names, each with a unique `filename` and a text block naming it
+        (the model doesn't read block file names). Without an `opener`, an agent that opens files (a code runner or a
+        saved computer), files the model can't read are refused. ValueError if an upload is missing or refused."""
         if not isinstance(ids, list) or len(ids) > MAX_FILES or not all(isinstance(each, str) for each in ids):
             raise ValueError(f"attachments must be a list of at most {MAX_FILES} upload ids")
         blocks, names = [], set()
@@ -97,37 +98,36 @@ class Uploads:
             except FileNotFoundError:
                 raise ValueError(f"no such upload: {each}") from None
             mime_type = meta["mime_type"]
-            name = unique(meta["name"], names)  # checked when it was kept
+            name = unique(meta["name"], names)  # checked when uploaded
             readable = mime_type in MEDIA_TYPES
-            if not readable and not coding:
-                raise ValueError(f"{name} can be opened only by the coding agent, which this runtime does not have")
-            # Ahead of it: a name after a file reads as the next one's.
-            blocks.append({"type": "text", "text": told_of(name, data, readable, coding)})
+            if mime_type == PDF and not meta.get("pages"):
+                raise ValueError(f"{name} has no page count. Upload it again.")
+            if not readable and not opener:
+                raise ValueError(f"{name} can be opened only by a coding task or on a computer, and there is neither")
+            # The name goes first, because a name after a file reads as the next file's name.
+            blocks.append({"type": "text", "text": told_of(name, data, readable)})
             blocks.append({
                 "type": "image" if mime_type.startswith("image/") and readable else "file",
                 "base64": base64.b64encode(data).decode(), "mime_type": mime_type, "filename": name,
+                **({"pages": meta["pages"]} if mime_type == PDF else {}),
             })
-        if coding and blocks:
-            # Once for them all: a label ahead of a picture that also says where it is reads less as its name.
-            folder = f"The attached files are also in the coding agent's working folder, under {ATTACHMENTS_DIR}/."
-            blocks.append({"type": "text", "text": folder})
         return blocks
 
     async def get(self, user: str, upload_id: str) -> tuple[str, bytes]:
-        """An upload's type and bytes, for the user to look at before it goes; FileNotFoundError if there is none."""
+        """An upload's type and bytes, to view before sending. FileNotFoundError if it doesn't exist."""
         if not (found := UPLOAD_ID.fullmatch(upload_id)):
             raise FileNotFoundError(upload_id)
         meta = json.loads(await self.files.get(upload_key(user, *found.groups(), "meta.json")))
         return meta["mime_type"], await self.files.get(upload_key(user, *found.groups(), "data"))
 
     async def delete(self, user: str, ids) -> None:
-        """Erases uploads a message took: the run keeps its own copies."""
+        """Erases the uploads a message used; the run keeps its own copies."""
         for each in ids:
             if found := UPLOAD_ID.fullmatch(each):
                 await self.files.delete_prefix(upload_key(user, *found.groups()))
 
     async def sweep(self, user: str, today: date) -> None:
-        """Erases the folders of the user's days whose uploads are stale, as far back as KEPT_DAYS; once a day."""
+        """Erases the user's day folders from STALE_DAYS to KEPT_DAYS days ago, at most once a day."""
         if self.swept.get(user) == today:
             return
         for days in range(STALE_DAYS, KEPT_DAYS + 1):
@@ -135,25 +135,8 @@ class Uploads:
         self.swept[user] = today
 
 
-def model_reads(pdf: bytes) -> bool:
-    """Whether a model takes the PDF whole: at most MAX_MEDIA_BYTES and MAX_PAGES, and one that opens without a password."""
-    if len(pdf) > MAX_MEDIA_BYTES:
-        return False
-    if not pdf.startswith(b"%PDF-"):  # no PDF at all, which checked() turns away
-        return True
-    try:
-        document = pypdfium2.PdfDocument(pdf)
-    except pypdfium2.PdfiumError:
-        return False
-    try:
-        return len(document) <= MAX_PAGES
-    finally:
-        document.close()
-
-
 def shortened(name: str) -> str:
-    """The name cut to MAX_NAME bytes, its extension kept: a folder takes a name of up to 255 bytes, and unique() may
-    add a number."""
+    """Cuts the name to MAX_NAME bytes, keeping the extension, so it stays under 255 bytes after unique()."""
     if len(name.encode()) <= MAX_NAME:
         return name
     extension = found[0] if (found := EXTENSION.search(name)) else ""
@@ -162,31 +145,29 @@ def shortened(name: str) -> str:
 
 
 def unique(name: str, taken: set[str]) -> str:
-    """The name, numbered when the message has a file of that name already: report.xlsx, report (2).xlsx."""
+    """Numbers the name if one in `taken` matches it, case aside, as Windows and macOS read names: report.xlsx,
+    report (2).xlsx. `taken` holds the names case-folded."""
     stem, dot, extension = name.rpartition(".")
     stem, dot = (stem, dot) if stem else (name, "")
     number, chosen = 1, name
-    while chosen in taken:
+    while chosen.casefold() in taken:
         number += 1
         chosen = f"{stem} ({number}){dot}{extension if dot else ''}"
-    taken.add(chosen)
+    taken.add(chosen.casefold())
     return chosen
 
 
-def told_of(name: str, data: bytes, readable: bool, coding: bool) -> str:
-    """What the model is told of a file ahead of its block: its name, and for one it cannot read itself, that it was
-    attached, where the coding agent finds it, and its text when that is short."""
+def told_of(name: str, data: bytes, readable: bool) -> str:
+    """The text before a file's block: the name, or for a file the model can't read, that a task can open it, and any
+    short text."""
     if readable:
         return f"{name}:"
-    where = f"It is in the coding agent's working folder as {ATTACHMENTS_DIR}/{name}." if coding else ""
-    told = f"The user attached {name} ({size(len(data))}). {where}"
-    if len(data) <= MAX_SHOWN and (text := as_text(data)) is not None:
-        told += f" It reads:\n<file name=\"{name}\">\n{text}\n</file>"
-    return told
+    text = as_text(data) if len(data) <= MAX_SHOWN else None
+    return notes.attached_for_code(name, size(len(data)), text)
 
 
 def as_text(data: bytes) -> str | None:
-    """The file as text, when it is UTF-8 with no NUL; None for anything else."""
+    """The file as text if it is UTF-8 without NUL bytes, else None."""
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:

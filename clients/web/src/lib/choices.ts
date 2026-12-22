@@ -2,11 +2,10 @@ import type { Approvals, Choice, MemoryChoice, RunChoices, Status } from "@/lib/
 import { EFFORTS } from "@/lib/efforts"
 import { store } from "@/lib/store"
 
-// Browser-owned model, effort, approval, memory and command choices, sent with each message.
-// Reset restores status.defaults. Model and command changes apply next run; approval changes
-// apply to the active run's next flagged step.
+// The user's choices, kept in this browser and sent with each message. Model and command changes apply next run;
+// approval changes from the active run's next flagged step.
 
-/** A subagent's model or effort that is the main agent's, whatever that is (the runtime's config.FOLLOW). */
+/** A subagent's model or effort that follows the main agent's (the runtime's config.FOLLOW). */
 const FOLLOW = "follow"
 const MAIN = "main"
 const LEVELS: readonly string[] = EFFORTS
@@ -15,7 +14,7 @@ type Chosen = RunChoices["agents"]
 
 const AGENTS_KEY = "agents"
 const APPROVALS_KEY = "approvals"
-// Each kept only while it is off: on is how it starts.
+// Stored only while off, the non-default.
 const LEARN_KEY = "memory-learn"
 const USE_KEY = "memory-use"
 const COMMANDS_KEY = "windows-commands"
@@ -35,7 +34,7 @@ function load(): RunChoices {
     memory.use = localStorage.getItem(USE_KEY) !== "off"
     commands = localStorage.getItem(COMMANDS_KEY) !== "off"
   } catch {
-    // Nothing stored, or nothing readable: everything as it starts.
+    // Nothing stored or readable, so use the defaults.
   }
   return { agents, approvals, memory, commands }
 }
@@ -57,32 +56,30 @@ function save(next: RunChoices) {
       if (on) localStorage.removeItem(key)
       else localStorage.setItem(key, "off")
   } catch {
-    // Not stored; the choice still holds until the page reloads.
+    // Not stored; the choice holds until reload.
   }
   state.set(next)
 }
 
-// A choice made in another tab applies here too.
 addEventListener("storage", (event) => {
   if (event.key === null || KEYS.includes(event.key)) {
     state.set(load())
   }
 })
 
-/** What is chosen now, as a message sends it. */
 export const currentChoices = state.get
 
 export const useChoices = state.use
 
-/** The highest of a model's efforts at or below this one; its lowest when none is (the runtime's models.clamp). */
+/** The highest effort at or below this one, else the lowest (the runtime's models.clamp). */
 function clamp(effort: string, levels: string[]): string {
   const rank = LEVELS.includes(effort) ? LEVELS.indexOf(effort) : LEVELS.length
   const below = levels.filter((level) => LEVELS.indexOf(level) <= rank)
   return below.at(-1) ?? levels[0] ?? effort
 }
 
-/** Resolve overrides and FOLLOW against runtime defaults, falling back to the main
- * model for models not offered or unavailable (no API key) and clamping effort. Keep aligned with agent/models.py. */
+/** Overrides and FOLLOW against the defaults; an unavailable model falls back to the main one. Effort is clamped.
+ * Keep aligned with agent/models.py. */
 export function resolve(
   status: Pick<Status, "defaults" | "models">,
   agent: string,
@@ -106,7 +103,7 @@ export function resolve(
   return { model, effort: clamp(effort, efforts ?? []) }
 }
 
-/** Update model or effort; choosing the main agent's value restores FOLLOW. */
+/** Choosing the main agent's value restores FOLLOW. */
 export function chooseModel(
   status: Pick<Status, "defaults" | "models">,
   agent: string,
@@ -122,7 +119,6 @@ export function chooseModel(
   save({ ...state.get(), agents: { ...state.get().agents, [agent]: own } })
 }
 
-/** Every agent's model and effort as the runtime starts them. */
 export function resetModels() {
   save({ ...state.get(), agents: {} })
 }

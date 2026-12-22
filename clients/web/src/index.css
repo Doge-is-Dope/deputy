@@ -5,12 +5,10 @@
 @import "streamdown/styles.css";
 @import "katex/dist/katex.min.css";
 
-/* Streamdown's elements carry Tailwind classes of their own (components/markdown/markdown-content.tsx); its stylesheet
-   above has the keyframes a reply's words fade in by while it is written. */
+/* Streamdown's elements use Tailwind classes (components/markdown/markdown-content.tsx), so Tailwind scans its code. */
 @source "../node_modules/streamdown/dist/*.js";
 
-/* Light or dark as <html data-mode> says: the system's unless chosen in 設定 (lib/appearance.ts). A subtree can set
-   its own, as the previews in 設定 do. The colors are worked out from a theme's three, below. */
+/* Light or dark follows <html data-mode> (lib/appearance.ts). A subtree can set its own, as 設定's previews do. */
 @custom-variant dark (&:where([data-mode="dark"], [data-mode="dark"] *));
 
 @theme inline {
@@ -25,7 +23,6 @@
   --color-sidebar: var(--sidebar);
   --color-ring: var(--ring);
   --color-link: var(--link);
-  /* A new reply's dot: the send button's color, the theme's accent. */
   --color-unread: var(--theme-accent);
   --color-bubble: var(--bubble);
   --color-composer: var(--composer);
@@ -34,6 +31,7 @@
   --color-destructive: var(--destructive);
   --color-success: var(--success);
   --color-warning: var(--warning);
+  --color-star: var(--star);
   --color-takeover: var(--takeover);
   --color-takeover-glow: var(--takeover-glow);
   --color-accent-foreground: var(--accent-foreground);
@@ -49,7 +47,7 @@
   --color-card: var(--card);
   --color-foreground: var(--foreground);
   --color-background: var(--background);
-  /* Steps of 2 and 4px, so a row (md) sits concentric in a popup (xl) with a 6px gap. */
+  /* Steps of 2 and 4px, so a row (md) inside a popup (xl) with 6px padding has concentric corners. */
   --radius-xs: calc(var(--radius) - 6px);
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
@@ -58,28 +56,52 @@
   --radius-2xl: calc(var(--radius) + 8px);
   --radius-3xl: calc(var(--radius) + 12px);
   --radius-4xl: calc(var(--radius) + 16px);
-  /* A popup that lists rows: its radius less its padding is a row's, so their corners are concentric. */
   --radius-popup: var(--radius-xl);
   --radius-row: var(--radius-md);
   --spacing-popup: 0.375rem;
-  /* Where a sidebar row's content starts: an icon (its middle 28px from the edge), words with no icon (where an icon's
-     line starts), words under a labelled row (where its label starts). */
+  /* Where a row's content starts: an icon (centered 28px in), text without one, and nested text. */
   --spacing-row-icon: 0.625rem;
   --spacing-row-text: 0.75rem;
   --spacing-row-nested: 2.5rem;
-  /* Where a row's trailing buttons end, so their icons' middle is 28px from the edge as the leading icons' is. */
+  /* Trailing buttons are inset 4px from the row's end, top and bottom, so their corners (xs) are concentric with the
+     row's (md). They are 24px square, or 32px on 40px touch rows; marks in their place take the same width. A button's
+     icon center lands 24px from the edge, 4px short of the leading icons' 28. */
   --spacing-row-end: 0.25rem;
-  /* A transition that names no curve takes the app's ease-out, so a hover answers at once. */
+  /* Ease-out by default, so a hover responds at once. */
   --default-transition-timing-function: var(--ease-out);
-  /* A turn in 0.8s: a slower spinner makes the wait feel longer. */
+  /* 0.8s per turn: a slower spinner makes the wait feel longer. */
   --animate-spin: spin 0.8s linear infinite;
 }
 
-/* A theme is three colors per mode (lib/themes.ts): the background (surface), the text (ink) and the accent. Every
-   other color is worked out from them here: borders, hovers and secondary text are the ink at a strength; the sidebar
-   sits a step darker than the page, menus and the composer a step out from it. The three start as the default
-   theme's; lib/appearance.ts sets a chosen theme's on <html>, and a subtree drawn in another theme (the previews in
-   設定) sets its own with its data-mode, which these rules then work out again. */
+/* A row's trailing slot and gap, matching the buttons: 24px and 4px apart, or 32px and touching on touch screens. */
+:root {
+  --row-slot: 1.5rem;
+  --row-slot-gap: 0.25rem;
+}
+@media (pointer: coarse) {
+  :root {
+    --row-slot: 2rem;
+    --row-slot-gap: 0rem;
+  }
+}
+
+/* A sidebar name fades out instead of an ellipsis. name-fade-N ends the fade 6px before the row's N trailing slots. */
+@utility name-fade {
+  mask-image: linear-gradient(
+    to right,
+    #000 calc(100% - var(--name-fade-end, 0rem) - var(--name-fade-length, 2rem)),
+    transparent calc(100% - var(--name-fade-end, 0rem))
+  );
+}
+@utility name-fade-* {
+  --name-fade-end: calc(
+    --value(integer) * var(--row-slot) + (--value(integer) - 1) *
+      var(--row-slot-gap) + 0.125rem
+  );
+  --name-fade-length: 1.5rem;
+}
+
+/* A theme is three colors per mode (lib/themes.ts): surface, ink and accent. Every other color is derived here. */
 :root,
 [data-mode="light"] {
   color-scheme: light;
@@ -108,12 +130,11 @@
     var(--theme-surface) 87%,
     var(--theme-accent)
   );
-  /* The user's message: a tint of the accent, light enough for the ink on it and for a selection in it to show. */
+  /* The user's message: an accent tint light enough that its text and selections still show. */
   --bubble: color-mix(in srgb, var(--theme-surface) 92%, var(--theme-accent));
-  /* What the user writes in or answers on: the page's surface, lifted a little in the dark. */
+  /* Composer and answer surfaces, lifted a little in dark mode. */
   --composer: var(--background);
-  /* The sidebar is a tint of the accent, as the user's message is: a bubble's strength at the top, easing to half that
-     at the bottom (body below). --sidebar is the middle, for what lies on it. With ink as the accent it is grey. */
+  /* An accent tint easing from the bubble's strength at the top to half at the bottom (body); this is the middle. */
   --sidebar: color-mix(in srgb, var(--theme-surface) 94%, var(--theme-accent));
   --sidebar-top: color-mix(
     in srgb,
@@ -126,9 +147,9 @@
     var(--theme-accent)
   );
   --sidebar-foreground: var(--theme-ink);
-  /* A hovered or chosen row: half the accent of menus and buttons. */
+  /* A hovered or selected row: half the accent strength of menus and buttons. */
   --sidebar-accent: color-mix(in srgb, var(--theme-ink) 5%, transparent);
-  /* The accent as it shows over the sidebar, opaque: what a band laid over a hovered or chosen row matches. */
+  /* The row accent made opaque, matching a band laid over a hovered or selected row. */
   --sidebar-accent-solid: color-mix(
     in srgb,
     var(--sidebar),
@@ -140,10 +161,11 @@
   --destructive: oklch(0.577 0.245 27.325);
   --success: oklch(0.55 0.15 150);
   --warning: oklch(0.6 0.15 65);
+  /* A mark, not text, so it can be lighter than the warning color. */
+  --star: oklch(0.78 0.155 72);
   /* The default theme's; each theme sets its own (lib/themes.ts). */
   --takeover: oklch(0.68 0.06 265);
-  /* The takeover color made to stand out, in every theme: what lights up while the user has the desktop. On light
-       pages dark enough for small text, on dark ones bright enough to glow. */
+  /* Lights up while the user has the desktop: dark enough for small text, bright enough to glow on dark pages. */
   --takeover-glow: oklch(from var(--takeover) min(l, 0.55) max(c, 0.15) h);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
   /* The side panel's slide: an ease-out cubic, gentler than the drawer's over its first frames. */
@@ -204,12 +226,12 @@
   --destructive: oklch(0.704 0.191 22.216);
   --success: oklch(0.72 0.17 150);
   --warning: oklch(0.78 0.15 75);
+  --star: oklch(0.8 0.15 75);
   --takeover: oklch(0.5 0.07 265);
   --takeover-glow: oklch(from var(--takeover) max(l, 0.74) max(c, 0.14) h);
 }
 
-/* While the colors change (lib/appearance.ts) nothing transitions: the transitions written for hover and the like
-   would fade each part at its own speed, so the page shows both themes at once. */
+/* No transitions while the theme changes (lib/appearance.ts), or each part would fade at its own speed. */
 [data-theme-changing],
 [data-theme-changing] *,
 [data-theme-changing] *::before,
@@ -218,14 +240,12 @@
 }
 
 @layer base {
-  /* Icons keep their line weight at every size: strokes are in screen pixels, not scaled with the icon. */
+  /* Strokes are in screen pixels, so icons keep their line weight at every size. */
   [data-icon] :is(path, rect, circle, line, polyline, ellipse) {
     vector-effect: non-scaling-stroke;
   }
-  /* At 16px and under (the lines of the steps, the status marks, the copy button, a menu's choices) the lines are
-     1.25: the 1.33 the icons are drawn with (icons.tsx), which the 20px ones of the toolbars and buttons keep,
-     reads heavy there, and runs the trash can's lines together. A menu sizes its icons from the item, not by a class on
-     them, so it is named here. */
+  /* Icons of 16px and under get 1.25 lines; the 1.33 they are drawn with (icons.tsx), kept at 20px, looks heavy
+     there. Menu items are listed because menus size icons from the item, not with a class. */
   [data-icon]:is(.size-4, .size-3\.5),
   [data-slot="trace-icon"] [data-icon],
   [data-slot="dropdown-menu-item"] [data-icon],
@@ -235,13 +255,11 @@
   * {
     @apply border-border outline-ring/50;
   }
-  /* Selected text on the theme's accent. */
   ::selection {
     background-color: var(--selection);
   }
-  /* Inherited by all text: long URLs wrap at the edge, and the caret takes the theme's accent. From md up the page is
-     a card on the sidebar's color, which is then the window's own: what a pull past the top shows too. Top to bottom
-     it eases (a scrim curve) from the sidebar's strongest tint to its lightest, so it never turns on an edge. */
+  /* From md up the page is a card on the sidebar's color, which is also the window's, so a pull past the top shows
+     it. It eases on a scrim curve from the sidebar's strongest tint to its lightest. */
   body {
     @apply bg-background text-foreground md:bg-sidebar;
     @variant md {
@@ -259,7 +277,7 @@
     }
     overflow-wrap: break-word;
     caret-color: var(--theme-accent);
-    /* Grayscale antialiasing: on a Mac the default subpixel smoothing makes text read a weight heavier than it is. */
+    /* On a Mac, subpixel smoothing makes text read a weight heavier. */
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
@@ -267,8 +285,7 @@
   [role="button"]:not(:disabled) {
     cursor: pointer;
   }
-  /* While a conversation or a project is dragged (AppSidebar), the system's closed hand over the whole page, as macOS
-     shows it carrying content, whatever is under it: no pointing hand on a row, no text cursor on the composer. */
+  /* While a row is dragged (AppSidebar), the whole page shows the closed hand. */
   [data-dragging],
   [data-dragging] * {
     cursor: grabbing !important;
@@ -278,19 +295,19 @@
   }
 }
 /* The sidebar toggle's icon: the panel's edge (open) and a small handle (closed), morphing with the panel. */
-.sidebar-icon-edge {
+[data-part="edge"] {
   transition-property: x, y, width, height, rx;
   transition-duration: 300ms;
   transition-timing-function: var(--ease-drawer);
 }
-.sidebar-icon-edge[data-open="true"] {
+[data-part="edge"][data-open="true"] {
   x: 9.5px;
   y: 4px;
   width: 0.01px;
   height: 16px;
   rx: 0px;
 }
-.sidebar-icon-edge[data-open="false"] {
+[data-part="edge"][data-open="false"] {
   x: 7px;
   y: 8px;
   width: 1.5px;
@@ -298,13 +315,12 @@
   rx: 0.75px;
 }
 @media (prefers-reduced-motion: reduce) {
-  .sidebar-icon-edge {
+  [data-part="edge"] {
     transition: none;
   }
 }
 
-/* A control smaller than a fingertip takes touches from 44px round its middle (--touch-w wide, where a neighbour is
-   closer than that), looking no different; only where the pointer is a finger. */
+/* On touch screens a small control takes touches from an invisible 44px area (--touch-w wide near a neighbour). */
 @utility touch-target {
   @media (pointer: coarse) {
     &:not(.absolute, .fixed) {
@@ -322,10 +338,7 @@
   }
 }
 
-/* Text for work still under way: a lighter band sweeps across it, then rests before the next pass. The band is the
-   surface the text sits on (--shimmer-surface, the page's unless set), laid over it at 70%, and it moves by transform:
-   the compositor draws each frame, nothing is painted again. It travels from half the text's width before it to half
-   after, so it starts and ends off the text, which clips it. */
+/* Work under way: a band of the surface under the text at 70% sweeps across it, by transform so nothing repaints. */
 @utility shimmer {
   position: relative;
   clip-path: inset(0);
@@ -356,6 +369,42 @@
     }
   }
 }
+/* Pops in after the ones before it (--pop-index): one overshoot, from its centre. Only in a conversation already
+   drawn (arrive). */
+@utility pop-in {
+  transition-property: opacity, scale;
+  transition-duration: 300ms;
+  transition-timing-function: var(--ease-overshoot);
+  transition-delay: calc(var(--pop-index, 0) * 80ms);
+  [data-settled] & {
+    @starting-style {
+      opacity: 0;
+      scale: 0.4;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    transition-property: opacity;
+    transition-delay: 0ms;
+  }
+}
+/* A meridian is a half arc that crosses the face, from the left edge to the right, where it goes round the back.
+   The sine ease makes its width the sine of its longitude, as a real one's is: slow at the edges, quick across the
+   middle. Three run a third of a crossing apart (GlobeIcon). Still with reduced motion, on the right edge. */
+[data-motion="globe-turn"] [data-part="meridian"] {
+  transform-origin: 12px 12px;
+  animation: globe-turn 2.4s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}
+@keyframes globe-turn {
+  from {
+    transform: scaleX(-1);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
 @keyframes shimmer {
   from {
     transform: translateX(-100%);
@@ -365,12 +414,9 @@
   }
 }
 
-/* A conversation's name rolling in over the message that stood in for it, as a wave from the left: --at is when it
-   reaches a character, --for how long the character takes, --tilt how far it leans. Each character stands where plain
-   text puts it and moves by transform alone, so nothing is laid out again and only the characters rolling move. A
-   character that has landed lets go of its animation (backwards) to be drawn with the page, as the plain name that
-   follows will be; one that has left stays gone (forwards). A character the name starts with too stays where it is
-   and only darkens. */
+/* A conversation's name rolls in over the placeholder as a wave: --at is when it reaches a character, --for how long
+   that takes, --tilt how far it leans. Landed characters drop their animation (backwards) to match the plain name;
+   leaving ones stay gone (forwards). A prefix shared with the placeholder only darkens. */
 .name-char-out,
 .name-char-in,
 .name-char-kept {
@@ -407,11 +453,9 @@
   }
 }
 
-/* Three dots stretch into lines and back, one after another, as a wave that never rests, while the main agent thinks.
-   Each is one pill whose height grows and shrinks about its middle, lit as it stretches, in the theme's accent as a
-   link is. Beside words they sit on the middle of the lowercase letters, which in Geist is 0.09em below the middle of
-   the line box. The fixed footprint keeps the label still and keeps the layout each frame to the three pills.
-   --thinking-play: paused holds them. Reduced motion keeps the light passing, without the stretch. */
+/* While the main agent thinks, three dots stretch into pills and back in a wave, brightening as they stretch. Beside
+   words they sit 0.09em low, on Geist's lowercase middle. The fixed size keeps the label still. --thinking-play:
+   paused stops them; reduced motion keeps only the brightening. */
 @utility thinking-wave {
   display: inline-flex;
   align-items: center;
@@ -450,8 +494,7 @@
     }
   }
 }
-/* The plug and its socket come toward each other and back, a grid unit each, at the thinking wave's pace, while the page
-   reconnects (PlugIcon). Reduced motion holds them apart. */
+/* While reconnecting (PlugIcon), plug and socket reach one grid unit toward each other at the thinking wave's pace. */
 @utility plug-reaching {
   & > g {
     --reach: 1px;
@@ -487,18 +530,31 @@
   }
 }
 
-/* The composer's placeholder, coming back once a sent message has left the draft (message-send.ts). Registered, so
-   it animates rather than flips. */
+/* Registered so the placeholder fades back after a sent message leaves the draft (message-send.ts). */
 @property --send-placeholder-opacity {
   syntax: "<number>";
   inherits: true;
   initial-value: 1;
 }
 
-/* What arrives while a conversation is open (a message, a reply, a step of work) rises into place out of a slight
-   blur, as transitions.dev's texts reveal does; what was there when the conversation opened is simply there, since it
-   marks itself settled only after drawing it (RunThread). A step is a line of a list: a little closer and quicker. With
-   motion reduced, it only fades in. */
+/* A sent bubble's fill while it moves (message-send.ts): it spans from the draft's start to where the bubble lands,
+   stays put while the bubble moves by `--send-x`, and is clipped to the bubble's left edge and a closing right edge. */
+[data-send-bubble][data-sending]::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0 0 0 calc(-1 * var(--send-reach));
+  translate: calc(-1 * var(--send-x)) 0;
+  border-radius: inherit;
+  background: var(--color-bubble);
+  clip-path: inset(
+    0 var(--send-right) 0 calc(var(--send-reach) + var(--send-x)) round
+      var(--send-radius)
+  );
+}
+
+/* New content in an open conversation rises out of a slight blur. Content there at open just appears: RunThread
+   marks the conversation settled only after drawing it. Steps (arrive-line) move less and faster. */
 @utility arrive {
   transition-property: opacity, translate, filter;
   transition-duration: 300ms;
@@ -531,8 +587,7 @@
     transition-duration: 150ms;
   }
 }
-/* A sidebar row that comes with a list's next page, in the placeholder's place: it fades in, rising a little. No blur,
-   which over the rows' fading masks would repaint the whole list every frame. With motion reduced, it only fades in. */
+/* A sidebar row from a list's next page. No blur: over the rows' fade masks it repaints the list every frame. */
 @utility arrive-row {
   transition-property: opacity, translate;
   transition-duration: 200ms;
@@ -546,9 +601,7 @@
     transition-duration: 150ms;
   }
 }
-/* A row that arrives in the conversation opens its room as it rises, its gap to what follows too, so what is under it
-   (the thinking row folding shut) moves down with it rather than jumping. Browsers that cannot ease to an auto height
-   open it at once. With motion reduced, the room is just there. */
+/* An arriving row also opens its space, so what's below moves instead of jumping (at once without interpolate-size). */
 @media (prefers-reduced-motion: no-preference) {
   [data-settled] > :is(.arrive, .arrive-line) {
     interpolate-size: allow-keywords;
@@ -559,9 +612,7 @@
     }
   }
 }
-/* Words that change in place (what an agent does now) swap as transitions.dev's thinking states does, its values: the
-   old words go up out of sight through a blur as the new ones come up from below a moment later, on top of each other,
-   while the box eases to the new width (its card resize). With motion reduced, the words just change. */
+/* Changing words swap: the old go up through a blur, the new come up just after, as the box eases to its width. */
 @utility swap-text {
   position: relative;
   display: inline-block;
@@ -572,7 +623,7 @@
     visibility: hidden;
     white-space: nowrap;
   }
-  /* Not cut to the box as it eases wider: the line it sits in cuts words too long for it. */
+  /* Not clipped as the box widens; the enclosing line clips words too long for it. */
   & > [data-line] {
     display: block;
     white-space: nowrap;
@@ -580,11 +631,11 @@
     transition-duration: 150ms;
     transition-timing-function: ease-in-out;
   }
-  /* The new words wait until the box has eased most of the way to their width, so their end is not cut off. */
+  /* Wait until the box has mostly reached the new width, so the words' end isn't cut off. */
   & > [data-line="enter"] {
     transition-delay: 150ms;
   }
-  /* Only once the conversation has settled: words there when it opened are simply there. */
+  /* Only once settled, so words there at open just appear. */
   [data-settled] & > [data-line="enter"] {
     @starting-style {
       translate: 0 8px;
@@ -607,9 +658,7 @@
     }
   }
 }
-/* Lines that come one after another (the agents at work, what each does now) reveal as transitions.dev's texts reveal
-   does, its values: up out of a blur, each held back a little after the one before it (--line). With motion reduced,
-   they only fade in. */
+/* Successive lines (the agents at work, what each is doing) rise out of a blur, staggered by --line. */
 @utility reveal {
   transition-property: opacity, translate, filter;
   transition-duration: 500ms;
@@ -628,9 +677,7 @@
     transition-delay: 0s;
   }
 }
-/* A count that changes pops its digits in from below out of a blur, one after another, overshooting a little
-   (transitions.dev's number pop-in, its values). As each digit comes, once the conversation has settled: a count there
-   when it opened is simply there, and settling plays nothing. With motion reduced, it is just there. */
+/* A changed count's digits pop up out of a blur in turn, overshooting a little; only once settled. */
 @utility pop-in {
   display: inline-block;
   transition-property: translate, opacity, filter;
@@ -648,8 +695,7 @@
     transition: none;
   }
 }
-/* An agent joining those at work grows in beside them: its room opens as it scales up out of a blur, the others making
-   way, as transitions.dev's icon swap grows an icon. With motion reduced, it only fades in. */
+/* An agent joining those at work scales up out of a blur while its space opens. */
 @utility grow-in {
   transition-property: width, margin, opacity, scale, filter;
   transition-duration: 350ms;
@@ -688,11 +734,9 @@
     }
   }
 }
-/* Attachments at the top of the composer. Their row, there even with none, opens its room as the first comes, so the
-   composer grows rather than jumps. Each tile grows in out of a blur; taken off (data-leaving), it shrinks and fades as
-   the ones after it close up (transitions.dev's icon swap), with no blur, which would cost the GPU every frame, and its
-   remove button gone at once. The last one fades where it is as the row closes just behind it, without
-   the long tail of the app's ease-out (data-closing). With motion reduced, they only fade. */
+/* Composer attachments. The row exists while empty and opens for the first tile, so the composer grows instead of
+   jumping. A removed tile (data-leaving) shrinks and fades without blur (costly on the GPU) as later ones close up.
+   The last one fades in place as the row closes behind it, without the ease-out's long tail (data-closing). */
 @utility attach-row {
   interpolate-size: allow-keywords;
   transition-property: height, padding-top;
@@ -705,7 +749,7 @@
     transition-delay: 50ms;
     transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
   }
-  /* Still a transition, so the row says when it has closed. */
+  /* 1ms, not none, so transitionend still reports the row closed. */
   @media (prefers-reduced-motion: reduce) {
     &,
     &[data-closing] {
@@ -719,7 +763,7 @@
   transition-property: width, margin-right, opacity, scale, filter;
   transition-duration: 250ms;
   transition-timing-function: var(--ease-out);
-  /* Coming, it waits until its row has mostly opened (attach-row), so the first is not seen cut in half. */
+  /* Wait until the row has mostly opened, so the first tile isn't seen cut in half. */
   transition-delay: 0s, 0s, 120ms, 120ms, 120ms;
   @starting-style {
     opacity: 0;
@@ -728,7 +772,7 @@
   }
   &[data-leaving] {
     transition-delay: 0s;
-    /* A flex item is no narrower than what it holds unless told so: without this it keeps its room to the end. */
+    /* Otherwise a flex item won't shrink below its content. */
     min-width: 0;
     width: 0;
     margin-right: -0.5rem;
@@ -755,9 +799,7 @@
   }
 }
 
-/* The photo and the document over the page while files are dragged over it (DropOverlay): they come up out of one
-   place and fan apart, overshooting a little, then bob gently, out of step, while the files are held there. With
-   motion reduced, they only fade in. */
+/* Cards shown while files are dragged over the page (DropOverlay): fan out, overshooting, then bob out of step. */
 @keyframes drop-bob {
   from {
     translate: 0 -2px;
@@ -770,7 +812,7 @@
   transition-property: rotate, translate, scale, opacity;
   transition-duration: 450ms;
   transition-timing-function: var(--ease-overshoot);
-  /* From the middle: each card says how far it has to come (--from). */
+  /* Each card sets how far it travels from the center (--from). */
   @starting-style {
     rotate: 0deg;
     translate: var(--from, 0) 12px;
@@ -789,14 +831,13 @@
   }
 }
 
-/* Rows drawn again in a fold as it forms (RunThread's work, once the final reply comes) were on the page already: for
-   that first frame nothing in them transitions, so what would rise or grow in is simply there. */
+/* Rows re-rendered as a fold forms (RunThread, at the final reply) were already shown, so they don't animate in. */
 [data-refolded] * {
   transition: none !important;
 }
 
-/* Lines that come with a panel as it opens arrive with it, in its fold: a line still rising below its place would add to
-   the height the panel measures to open to, which it gives back once open, the lines under it springing back. */
+/* Lines arriving with an opening panel start in place. A line still rising would add to the height the panel opens
+   to, then make the lines below spring back. */
 [data-starting-style] :is(.arrive, .arrive-line, .arrive-row, .reveal) {
   @starting-style {
     opacity: 1;
@@ -805,14 +846,12 @@
   }
 }
 
-/* Two things in one place, the one without data-hidden shown, crossing over through a blur (transitions.dev's icon
-   swap and text swap): an icon (an svg, or a box marked data-icon) grows out of a small one, words come up from a few
-   pixels below as the old ones go up (data-hidden="before"). A hidden one's animation rests. With motion reduced,
-   they only cross-fade. */
+/* Two items in one place cross over through a blur; the one without data-hidden shows. Icons (svg or data-icon) grow
+   from small; words come up while the old go up (data-hidden="before"). A hidden item's animation is paused. */
 @utility swap {
   position: relative;
   display: inline-grid;
-  /* The hidden one takes no room, so what follows sits after the one shown. */
+  /* The hidden one takes no space. */
   & > [data-hidden] {
     position: absolute;
     top: 0;
@@ -855,8 +894,7 @@
   }
 }
 
-/* The dots after the words for something under way (three <span>s), brightening in turn from left to right.
-   Only their opacity changes, so centered text around them stays still. */
+/* Three dots brightening in turn. Only opacity changes, so centered text around them stays still. */
 @utility loading-dots {
   & > span {
     animation: loading-dot 1.2s ease-in-out infinite;
@@ -885,16 +923,11 @@
   }
 }
 
-/* Glass: a disc of pale, frosted glass floating over the conversation.
-   What passes under it shows through, dimmed to a light grey, so the glass reads as a grey disc even on white; a fine
-   dark line marks its very edge and a bright ring just inside it catches the light at the top and bottom; a faint
-   shadow falls below it. Lensed (lib/liquid-glass.ts, where the browser can), the rim also bends what is under it and
-   the line and ring are the lens's light; elsewhere they are inset shadows. Glass that keeps its inset shadows may still
-   bend what is under it, by a filter it names in --glass-bend, and frost it by --glass-frost; bent first, so the frost
-   is not squeezed with the page into streaks along the rim. Solid where the browser cannot blur, or the viewer asked
-   for less transparency or more contrast. */
+/* A disc of pale frosted glass that reads as grey even on white: a fine dark edge, a bright ring catching light at
+   top and bottom, a faint shadow. Lensed (lib/liquid-glass.ts), the rim bends what is under it and the lens draws
+   edge and ring; otherwise they are inset shadows, with optional --glass-bend and --glass-frost. The bend applies
+   first, so the frost doesn't streak along the rim. Solid without blur, or with less transparency or more contrast. */
 @utility glass {
-  /* The shadow it casts, faint. */
   --glass-drop: 0 2px 6px rgb(0 0 0 / 0.03);
   &:where([data-mode="dark"] *) {
     --glass-drop: 0 1px 2px rgb(0 0 0 / 0.3), 0 4px 12px -4px rgb(0 0 0 / 0.4);
@@ -919,7 +952,7 @@
         inset 0 -1.5px 1px -1px rgb(255 255 255 / 0.5),
         var(--glass-drop);
     }
-    /* The lens drawn (run-view.tsx): the line and ring are its light, laid over what it bends. */
+    /* Lensed (run-view.tsx): the edge and ring are its lighting, over what it bends. */
     &:where([data-lens]) {
       background-image: var(--glass-glint);
       background-size: 100% 100%;
@@ -943,16 +976,15 @@
   }
 }
 
-/* How far the side panel is out of place, as a share of its width: 1 off the window's edge, 0 in place (App.tsx).
-   Registered so it animates; inherited so what is on the panel can follow it: its tabs are cut where the corner
-   buttons start (side-panel.tsx), and its corner button holds its place on screen (corner-button.tsx). */
+/* The side panel's offset as a share of its width: 1 is off the window's edge, 0 in place (App.tsx). Registered to
+   animate, and inherited so its tabs (side-panel.tsx) and corner button (corner-button.tsx) can follow it. */
 @property --slide {
   syntax: "<number>";
   inherits: true;
   initial-value: 0;
 }
 
-/* While the panel begins sliding in, its corner button stays out of the toggle's row. */
+/* While the panel starts sliding in, its corner button stays hidden so it doesn't show in the toggle's row. */
 @keyframes reveal-panel-corner {
   from {
     --panel-corner-visibility: hidden;
@@ -962,9 +994,7 @@
   }
 }
 
-/* A scroller whose content fades out at an edge with more beyond it, not cut off there: no fade while it all fits, and
-   each grows over the first 32px scrolled away from its edge. The mask is opaque less a band at each end. Where
-   scroll-driven animations are missing nothing fades; the scrollbar still shows. */
+/* Content fades at an edge with more beyond, each fade growing over the first 32px scrolled. Needs scroll timelines. */
 @property --fade-start {
   syntax: "<length>";
   inherits: false;
@@ -1006,13 +1036,9 @@
   }
 }
 
-/* An agent's markdown (components/markdown/markdown.tsx): Streamdown's own look, with this over it. Numbers
-   and bullets stand in grey outside the text, so a long item wraps under its own words, and items sit close together;
-   headings are a little larger than the text, not Streamdown's 30px; headings, bold and a table's header are 500, the
-   app's title weight, not Streamdown's 600; quotes stay upright, since Chinese has no
-   italics, only slanted characters; a table is lines alone, one under its header as between its rows, with no fill,
-   its first and last columns in line with the text. A formula wider than the reply (KaTeX's, below) does not run past
-   it: a block of its own scrolls sideways, as a table does; one in a line wraps, a long number too. */
+/* An agent's markdown (components/markdown/markdown.tsx), over Streamdown's look: grey list markers outside the text,
+   tight items, headings only a little larger, weight 500 (the app's title weight) not 600, upright quotes (Chinese has
+   no italics), line-only tables aligned with the text, and wide formulas that scroll (display) or wrap (inline). */
 @utility markdown {
   & a {
     text-decoration: underline dotted;
@@ -1052,7 +1078,7 @@
     padding-right: 0;
   }
 }
-/* Unlayered, as KaTeX's stylesheet is, so these win over it. */
+/* Unlayered, like KaTeX's stylesheet, so these rules win over it. */
 .markdown .katex-display {
   overflow-x: auto;
   overflow-y: hidden;
@@ -1064,13 +1090,10 @@
 .markdown .katex .mord {
   word-break: break-all;
 }
-/* A reply's new characters fade in over 700ms, nearly evenly, opacity only: with characters let in
-   at a steady pace (Reply), some twenty are fading at once, a soft tail behind the last. Each fades from when it is
-   drawn, not on Streamdown's timing: it sets a character's variables again on every redraw and gives the ones it drew
-   before 0ms, which would cut their fade short as the next come. 700ms is lib/reveal.ts's FADE_MS. A character done
-   fading lets go of its animation (backwards, not both): one held at its end keeps a compositing layer of its own, and
-   a long reply piled up a thousand of them. With motion reduced, the characters come without fading in: Streamdown
-   has no such rule of its own. */
+/* New reply characters fade in over 700ms (lib/reveal.ts's FADE_MS), nearly linear, opacity only; at Reply's steady
+   pace about twenty fade at once. Each fades from when it is drawn, since Streamdown resets earlier ones to 0ms on
+   every redraw. Finished ones drop the animation (backwards, not both): one held at its end keeps its own compositing
+   layer, and a long reply piled up a thousand. Streamdown has no reduced-motion rule, so it's here. */
 .markdown [data-sd-animate] {
   animation: reply-char-in 700ms cubic-bezier(0.37, 0.55, 0.86, 0.88) backwards;
 }
@@ -1089,8 +1112,7 @@
   }
 }
 
-/* Keep Sonner's upward-growing stack near the top, with the newest notice at its bottom edge. Its measured height
-   shifts the anchor with the same transform transition Sonner uses for expanding and collapsing the stack. */
+/* Sonner's upward stack stays near the top, shifted by its measured height with Sonner's own transition. */
 .toaster[data-sonner-toaster][data-y-position="bottom"] {
   top: var(--offset-top);
   bottom: auto;
@@ -1108,7 +1130,7 @@
   }
 }
 
-/* A notice is no control of its own: its buttons show their focus, the notice around them none (Sonner's ring). */
+/* Only a notice's buttons show focus, not the notice (removes Sonner's ring). */
 .toaster [data-sonner-toast]:focus-visible {
   box-shadow: none;
 }
@@ -1122,8 +1144,7 @@
   transition: none;
 }
 
-/* Headless notices keep their opaque surface in the collapsed stack, at the front one's height, but only the front
-   one's content is visible. */
+/* In the collapsed stack, headless notices keep their surface at the front one's height; only the front shows text. */
 [data-sonner-toast][data-expanded="false"][data-front="false"] [data-notice] {
   height: var(--front-toast-height);
   overflow: hidden;
@@ -1134,8 +1155,7 @@
   pointer-events: none;
 }
 
-/* shadcn's popups (dialog, select, tooltip) open and close by tw-animate-css keyframes; with motion reduced they only
-   fade, their scale and slide left out. Unlayered, so it wins over those utilities. */
+/* With motion reduced, shadcn popups (tw-animate-css) only fade. Unlayered, so it wins over those utilities. */
 @media (prefers-reduced-motion: reduce) {
   [data-slot="dialog-content"],
   [data-slot="select-content"],
@@ -1163,9 +1183,8 @@
   filter: none;
 }
 
-/* The live view's takeover, drawn as one liquid surface on a canvas (lib/liquid-takeover.ts, .takeover-canvas); with
-   motion reduced it is placed at once. Where the browser can't draw it, the user's control is a plain ring round the
-   screen. The pill (background and text) serves both. */
+/* The live view's takeover frame, one liquid surface on a canvas (lib/liquid-takeover.ts); a plain ring around the
+   screen where the browser can't draw it. The pill serves both. */
 @layer components {
   .takeover-pill {
     position: relative;
@@ -1173,15 +1192,12 @@
     display: flex;
     height: 3.25rem;
     align-items: center;
-    /* Even all round: the label's own texts hold its room on the left (live-view.tsx), so without a label the button
-       sits in the middle. Its texts carry their colors, white on the tint, and blur across rather than change color. */
+    /* Even padding: the label's texts hold its left spacing (live-view.tsx), so alone the button is centered. */
     padding: 0.375rem;
     color: var(--foreground);
   }
-  /* The pill's background, a layer of its own so the canvas's tint lies between it and the pill's text. At rest there
-     is none, so label and button sit on the page unframed. It takes the tint once the canvas's about covers it, as
-     the frame starts, so no sliver of the page shows at the tint's edges; returning, it goes at once, while the tint
-     still covers it. */
+  /* On its own layer, so the canvas's tint lies between it and the pill's text. Transparent at rest; it takes the tint
+     170ms in, once the canvas's tint about covers it, and clears at once on return while the tint still covers it. */
   .takeover-pill-bg {
     position: absolute;
     inset: 0;
@@ -1194,7 +1210,7 @@
     background: var(--takeover);
     transition: background-color 0ms 170ms;
   }
-  /* The liquid takeover's canvas, over the screen and round it with room for the frame, under the pill's text. */
+  /* Around the screen with room for the frame, under the pill's text. */
   .takeover-canvas {
     position: absolute;
     left: -1rem;
@@ -1205,8 +1221,8 @@
     pointer-events: none;
   }
 
-  /* The screen's shadow would darken the frame's bottom edge but not the tab drawn over it, so it is gone while the
-     tab grows, before the frame starts beside it, and comes back only once the frame is gone. */
+  /* The shadow would darken the frame's bottom edge but not the tab over it, so it fades while the tab grows and
+     returns only once the frame is gone. */
   .takeover-screen {
     --screen-edge: 0 0 0 1px
       color-mix(in oklch, var(--foreground) 5%, transparent);
@@ -1226,29 +1242,27 @@
       0 12px 40px -16px rgb(0 0 0 / 0);
     transition: box-shadow 160ms ease;
   }
-  /* Without the canvas: the frame's band, as wide as the liquid one draws it, round the screen. */
+  /* Without the canvas: a band around the screen, as wide as the liquid frame. */
   [data-control="user"]:not([data-liquid]) .takeover-screen {
     box-shadow: 0 0 0 0.625rem var(--takeover);
   }
 }
 
-/* Steps folding away resize the conversation on every frame, and overlay scrollbars (run-view.tsx) flash at each
-   resize. They take no room, so hiding them meanwhile moves nothing. */
+/* Overlay scrollbars (run-view.tsx) flash at each resize while steps fold away; they take no space, so hide them. */
 [data-overlay-scrollbars]:has(
   [data-slot="collapsible-content"][data-ending-style]
 ) {
   scrollbar-width: none;
 }
-/* So does the composer's question row opening or closing (composer.tsx). Only while it moves: with reduced motion it
-   does not, and no transition ends to say so. */
+/* Same while the composer's question row moves (composer.tsx); with reduced motion no transition would clear it. */
 @media (prefers-reduced-motion: no-preference) {
   [data-overlay-scrollbars]:has([data-moving]) {
     scrollbar-width: none;
   }
 }
 
-/* While a side panel is being resized (resize-handle.tsx): no width or margin transitions lagging behind the pointer,
-   and no text selection. Unlayered, so it wins over the sidebar's transition utilities. */
+/* While a side panel is resized (resize-handle.tsx), nothing lags the pointer and no text gets selected. Unlayered,
+   so it wins over the sidebar's transition utilities. */
 [data-resizing] {
   cursor: col-resize;
   user-select: none;

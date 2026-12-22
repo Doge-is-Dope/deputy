@@ -10,7 +10,7 @@ import {
 
 type PlanRow = { key: string; step: PlanStep; gone: boolean }
 
-/** Keyed by a step's words and how many times they came before, so two alike are two rows. */
+/** Keyed by a step's text and how many times it appeared before, so identical steps get separate rows. */
 function planRows(steps: PlanStep[]): PlanRow[] {
   const seen = new Map<string, number>()
   return steps.map((step) => {
@@ -20,7 +20,7 @@ function planRows(steps: PlanStep[]): PlanRow[] {
   })
 }
 
-/** The plan's rows, with each step the main agent dropped kept where it was for as long as it takes to fold away. */
+/** The plan's rows. A step the main agent dropped stays in place until it has folded away. */
 function usePlanRows(steps: PlanStep[]): PlanRow[] {
   const [rows, setRows] = useState(() => planRows(steps))
   const [was, setWas] = useState(steps)
@@ -50,7 +50,7 @@ function usePlanRows(steps: PlanStep[]): PlanRow[] {
 /** Animate plan row changes. Unfinished steps return to pending when the run ends. */
 export function PlanSteps({ plan, active }: { plan: Plan; active: boolean }) {
   const rows = usePlanRows(plan.steps)
-  // Rows that come after the list is drawn grow into place (in-data-ready:starting); those it came with arrive with it.
+  // Rows added after the first render grow into place (in-data-ready:starting). The initial rows appear with the list.
   const list = useRef<HTMLOListElement>(null)
   useEffect(() => list.current?.setAttribute("data-ready", ""), [])
   return (

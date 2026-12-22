@@ -1,11 +1,25 @@
 import type { RunEvent } from "@/lib/api"
 
+/** The web searches of the reply being written, as its model event will have them. */
+export type DraftSearch = {
+  searching: boolean // one is under way
+  searches: string[]
+  sources: { url: string; title: string }[]
+}
+export const NO_SEARCH: DraftSearch = {
+  searching: false,
+  searches: [],
+  sources: [],
+}
+
 export type EventBatchItem =
-  { event: RunEvent } | { draft: string; whole: boolean; final?: boolean }
+  | { event: RunEvent }
+  | { draft: string; whole: boolean; final?: boolean; search?: DraftSearch }
 export type EventState = {
   events: RunEvent[]
   draft: string
-  final: boolean // the draft is the main agent's final reply, as its model said from its start
+  final: boolean // the draft is the final reply, as the model said from its start
+  search: DraftSearch
   streamed: ReadonlySet<number>
 }
 
@@ -14,12 +28,15 @@ export function applyEventBatch(
   current: EventState,
   batch: EventBatchItem[]
 ): EventState {
-  // Copied only once an event comes: a frame of the reply alone keeps the same list, and the thread built from it.
-  let { events, draft, final, streamed } = current
+  // Copied only once an event arrives; a text-only frame keeps the list and the thread built from it.
+  let { events, draft, final, search, streamed } = current
   for (const item of batch) {
     if ("draft" in item) {
       draft = item.whole ? item.draft : draft + item.draft
-      if (item.whole) final = item.final ?? false
+      if (item.whole) {
+        final = item.final ?? false
+        search = item.search ?? NO_SEARCH
+      }
       continue
     }
     const { event } = item
@@ -31,23 +48,27 @@ export function applyEventBatch(
         streamed = new Set(streamed).add(events.length)
       draft = ""
       final = false
+      search = NO_SEARCH
     }
     if (events === current.events) events = [...events]
     events.push(event)
   }
-  return { events, draft, final, streamed }
+  return { events, draft, final, search, streamed }
 }
 
 /**
- * Reads the server-sent events of a response (server.py's: an id and a line of data each, a "done" event at the end and
- * comments that keep the connection open), handing on each event and its id. The reply the main agent is writing comes
- * between them, without an id: all of it so far, and whether it is the final reply ("draft"), then what it adds
- * ("delta"). True once "done" arrives; false if the stream ends before it.
+ * server.py's format: one id and data line per event, comments as keepalive, "done" last. The reply being written
+ * comes between events without an id: "draft" (all so far, whether final, its searches), then "delta"s. True once "done" arrives.
  */
 export async function readEvents(
   body: ReadableStream<Uint8Array>,
   onEvent: (event: RunEvent, id: string) => void,
-  onDraft: (text: string, whole: boolean, final: boolean) => void
+  onDraft: (
+    text: string,
+    whole: boolean,
+    final: boolean,
+    search: DraftSearch
+  ) => void
 ): Promise<boolean> {
   const reader = body.getReader()
   const decoder = new TextDecoder()
@@ -68,7 +89,18 @@ export async function readEvents(
       const data = fields.data ? JSON.parse(fields.data) : {}
       if (fields.event === "done") return true
       if (fields.event === "draft" || fields.event === "delta")
-        onDraft(data.text, fields.event === "draft", data.final === true)
+        onDraft(
+          data.text,
+          fields.event === "draft",
+          data.final === true,
+          data.searching || data.searches?.length
+            ? {
+                searching: data.searching === true,
+                searches: data.searches ?? [],
+                sources: data.sources ?? [],
+              }
+            : NO_SEARCH
+        )
       else if (fields.data) onEvent(data, fields.id ?? "")
     }
   }

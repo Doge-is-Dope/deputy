@@ -1,0 +1,208 @@
+{
+  "records": [
+    [
+      {
+        "type": "start",
+        "v": 8,
+        "run": "turn-1",
+        "thread": "turn-1",
+        "goal": "Open the report",
+        "computers": ["pc"],
+        "time": 100,
+        "kind": "turn",
+        "session": "turn-1"
+      },
+      {
+        "type": "note",
+        "code": "goal",
+        "text": "Goal: Open the report",
+        "time": 100
+      },
+      {
+        "type": "input",
+        "agent": "main",
+        "attachments": [
+          { "file": "709e80c88487a2411e1ee4dfb9f22a86.png", "name": "報表.png" },
+          { "file": "709e80c88487a2411e1ee4dfb9f22a86.pdf", "name": "報表.pdf" }
+        ],
+        "time": 100
+      },
+      {
+        "type": "model",
+        "agent": "main",
+        "text": "I will open it.",
+        "tool_calls": [
+          {
+            "name": "start_task",
+            "args": {
+              "agent": "computer",
+              "task": "Open the report"
+            }
+          }
+        ],
+        "time": 101
+      },
+      {
+        "type": "task",
+        "state": "started",
+        "id": "t1",
+        "agent": "computer",
+        "brief": "Open the report",
+        "title": "Open the report",
+        "time": 102,
+        "record": "task-1"
+      },
+      {
+        "type": "action",
+        "agent": "main",
+        "n": 1,
+        "id": "handoff",
+        "tool": "start_task",
+        "args": {
+          "agent": "computer",
+          "task": "Open the report"
+        },
+        "status": "success",
+        "result": "Task started.",
+        "reason": null,
+        "screenshot": null,
+        "time": 102
+      },
+      {
+        "type": "plan",
+        "version": 2,
+        "steps": [
+          {
+            "id": "find",
+            "title": "Find the reports",
+            "done_when": "",
+            "needs": [],
+            "status": "completed",
+            "tasks": []
+          },
+          {
+            "id": "sum",
+            "title": "Add them up",
+            "done_when": "A total",
+            "needs": [
+              "find"
+            ],
+            "status": "in_progress",
+            "tasks": [
+              "t1"
+            ]
+          }
+        ]
+      },
+      {
+        "type": "end",
+        "stop_reason": "replied",
+        "summary": "I will open it.",
+        "time": 102
+      }
+    ],
+    [
+      {
+        "type": "start",
+        "v": 8,
+        "kind": "task",
+        "run": "task-1",
+        "thread": "turn-1",
+        "session": "turn-1",
+        "parent": "turn-1",
+        "id": "t1",
+        "agent": "computer",
+        "goal": "Open the report",
+        "title": "Open the report",
+        "time": 102
+      },
+      {
+        "type": "model",
+        "text": "Open the report window.",
+        "tool_calls": [
+          {
+            "name": "left_click",
+            "args": {
+              "coordinate": [
+                50,
+                60
+              ]
+            }
+          }
+        ],
+        "time": 103
+      },
+      {
+        "type": "action",
+        "n": 1,
+        "id": "click-1",
+        "tool": "left_click",
+        "args": {
+          "coordinate": [
+            50,
+            60
+          ]
+        },
+        "status": "error",
+        "result": "The screen moved; decide again.",
+        "reason": "screenChanged",
+        "screenshot": "7117e0cc8ebc3a8b78139c49739f347a.png",
+        "time": 104
+      },
+      {
+        "type": "note",
+        "code": "userControl",
+        "text": "Desktop paused.",
+        "time": 105
+      },
+      {
+        "type": "note",
+        "code": "controlReturned",
+        "data": {
+          "seconds": 4
+        },
+        "text": "Desktop resumed.",
+        "time": 109
+      },
+      {
+        "type": "model",
+        "text": "The report is open.",
+        "tool_calls": [],
+        "time": 110
+      },
+      {
+        "type": "end",
+        "stop_reason": "ended",
+        "summary": "The report is open.",
+        "time": 110,
+        "agent_stop_reason": "replied"
+      }
+    ],
+    [
+      {
+        "type": "start",
+        "v": 8,
+        "kind": "turn",
+        "run": "turn-2",
+        "thread": "turn-1",
+        "session": "turn-1",
+        "goal": "",
+        "computers": [],
+        "time": 110
+      },
+      {
+        "type": "model",
+        "agent": "main",
+        "text": "The report is open.",
+        "tool_calls": [],
+        "time": 111
+      },
+      {
+        "type": "end",
+        "stop_reason": "replied",
+        "summary": "The report is open.",
+        "time": 111
+      }
+    ]
+  ]
+}

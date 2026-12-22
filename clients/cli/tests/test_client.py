@@ -48,7 +48,7 @@ def test_an_upload_sends_the_files_bytes_typed_by_its_name(api, client, tmp_path
     assert [client.upload(tmp_path / "a b.png"), client.upload(tmp_path / "data.unknownext")] == ["u1", "u2"]
     picture, other = api.requests
     assert (picture["headers"]["Content-Type"], picture["body"]) == ("image/png", b"png bytes")
-    assert other["headers"]["Content-Type"] == "application/octet-stream"  # any file: the coding agent opens it
+    assert other["headers"]["Content-Type"] == "application/octet-stream"
 
 
 def test_events_after_an_index_ask_for_only_those(api, client):
@@ -85,7 +85,7 @@ def test_an_export_writes_the_record_and_the_files_it_names(api, client, tmp_pat
 @pytest.mark.parametrize("dropped", [http.client.RemoteDisconnected("Remote end closed connection without response"),
                                      ConnectionResetError(54, "Connection reset by peer"), TimeoutError("timed out")])
 def test_a_connection_dropped_before_any_answer_is_said_as_unreachable(monkeypatch, dropped):
-    """As a server that is still starting behind a published port: it takes the connection, then drops it."""
+    """Like a server still starting behind a published port, which accepts the connection and then drops it."""
 
     def urlopen(*args, **kwargs):
         raise dropped

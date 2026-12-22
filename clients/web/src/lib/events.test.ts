@@ -6,6 +6,8 @@ import {
   readEvents,
   type EventBatchItem,
   type EventState,
+  NO_SEARCH,
+  type DraftSearch,
 } from "@/lib/events"
 
 function body(text: string, size = 1): ReadableStream<Uint8Array> {
@@ -19,7 +21,7 @@ function body(text: string, size = 1): ReadableStream<Uint8Array> {
   })
 }
 
-const start: RunEvent = { type: "start", v: 7, goal: "你好", time: 1 }
+const start: RunEvent = { type: "start", v: 8, goal: "你好", time: 1 }
 const reply: RunEvent = {
   type: "model",
   agent: "main",
@@ -44,6 +46,7 @@ const fresh = (): EventState => ({
   events: [],
   draft: "",
   final: false,
+  search: NO_SEARCH,
   streamed: new Set(),
 })
 
@@ -139,6 +142,35 @@ describe("run event stream", () => {
     ])
     expect([writing.draft, writing.final]).toEqual(["Paris.", true])
     expect(applyEventBatch(writing, [{ event: reply }]).final).toBe(false)
+  })
+
+  it("keeps the searches of the reply being written until its draft moves on or the reply is logged", async () => {
+    const said: DraftSearch[] = []
+    const found = { url: "https://example.org/", title: "Ex" }
+    await readEvents(
+      body(
+        `event: draft\ndata: ${JSON.stringify({ text: "", final: false, searching: true, searches: ["q"], sources: [found] })}\n\n` +
+          draft("Hi") +
+          "event: done\ndata: {}\n\n"
+      ),
+      () => {},
+      (_text, _whole, _final, search) => said.push(search)
+    )
+    expect(said).toEqual([
+      { searching: true, searches: ["q"], sources: [found] },
+      NO_SEARCH,
+    ])
+    const searching = applyEventBatch(fresh(), [
+      { draft: "", whole: true, search: said[0] },
+      { draft: "Hi", whole: false },
+    ])
+    expect(searching.search.sources).toEqual([found])
+    expect(
+      applyEventBatch(searching, [{ draft: "Hi", whole: true }]).search
+    ).toBe(NO_SEARCH)
+    expect(applyEventBatch(searching, [{ event: reply }]).search).toBe(
+      NO_SEARCH
+    )
   })
 
   it("does not clear the main draft when a worker model event arrives", () => {

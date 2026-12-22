@@ -20,7 +20,7 @@ def edits(data: dict, *, nonempty: tuple[str, ...] = EDITABLE) -> dict[str, str]
 
 
 def memory_routes(store: MemoryStore, me: Callable[[Request], str]) -> list[Route]:
-    """Another user's memory is as missing as one never written."""
+    """Another user's memory looks the same as one that was never written."""
 
     async def listed(request: Request) -> JSONResponse:
         return JSONResponse([asdict(memory) for memory in await store.list(me(request))])
@@ -35,7 +35,7 @@ def memory_routes(store: MemoryStore, me: Callable[[Request], str]) -> list[Rout
         return JSONResponse(asdict(changed))
 
     async def put_back(request: Request) -> JSONResponse:
-        """Puts a memory forgotten a moment ago back under its id (the page's undo)."""
+        """Restore a just-forgotten memory under its id (the page's undo)."""
         data = await body(request)
         try:
             source = Source(**data["source"])
@@ -44,7 +44,7 @@ def memory_routes(store: MemoryStore, me: Callable[[Request], str]) -> list[Rout
             raise HTTPException(400, f"not a memory: {error}") from error
         if source.kind not in KINDS or not (memory.project is None or isinstance(memory.project, str)):
             raise HTTPException(400, "not a memory")
-        # The remember tool requires a rule and permits empty context fields.
+        # As the remember tool: the rule is required, the other fields may be empty.
         memory = replace(memory, **edits(asdict(memory), nonempty=("text",)))
         try:
             await store.save(memory)

@@ -81,7 +81,7 @@ function toScreen(video: HTMLVideoElement, clientX: number, clientY: number) {
   return { x: Math.floor(x), y: Math.floor(y) }
 }
 
-/** Where a desktop pixel's middle falls on the video element, in CSS pixels from its top left: toScreen undone. */
+/** Where a desktop pixel's center falls on the video element, in CSS pixels from its top left. Inverse of toScreen. */
 function fromScreen(video: HTMLVideoElement, point: ScreenPoint) {
   const { videoWidth: width, videoHeight: height } = video
   if (!width || !height) return null
@@ -93,7 +93,7 @@ function fromScreen(video: HTMLVideoElement, point: ScreenPoint) {
   }
 }
 
-/** Show the pointer at a spot on the video element, or hide it. It slides there only when asked to and already shown. */
+/** Show the pointer at a spot on the video element, or hide it. It slides there only if `glide` and already shown. */
 function showPointer(
   element: HTMLElement | null,
   at: { left: number; top: number } | null,
@@ -107,10 +107,8 @@ function showPointer(
   if (at) element.style.transform = `translate(${at.left}px, ${at.top}px)`
 }
 
-/**
- * The video of the desktop. While the user has control it also takes their mouse and keyboard; a hidden text
- * field holds the keyboard focus so that an input method (Chinese) can compose text, which goes as one piece.
- */
+/** The desktop's video, taking the user's mouse and keyboard while they have control. A hidden field holds focus so
+ * an input method (for Chinese) can compose text, sent as one piece. */
 export function RemoteScreen({
   stream,
   interactive,
@@ -127,14 +125,14 @@ export function RemoteScreen({
   send: (event: LiveInput) => void
   /** Where the agent's pointer is, while it has control. */
   pointer: ScreenPoint | null
-  /** The agent on the desktop is working out its next step. */
+  /** Whether the agent on the desktop is working out its next step. */
   thinking: boolean
-  /** What to say over the screen for a moment, such as a takeover that didn't happen. */
+  /** A message to show over the screen for a moment, such as a failed takeover. */
   notice: string | null
-  /** The user just took over: the keyboard goes to the desktop as soon as it can. */
+  /** Set when the user just took over, so the keyboard goes to the desktop as soon as it can. */
   focus: boolean
   onFocused: () => void
-  /** The hidden field that takes the keyboard, which a touch screen's keyboard button focuses. */
+  /** The hidden field that takes the keyboard. The touch-screen keyboard button focuses it. */
   keyboard: RefObject<HTMLTextAreaElement | null>
 }) {
   const t = useT()
@@ -144,14 +142,13 @@ export function RemoteScreen({
   const pendingMove = useRef<{ x: number; y: number } | null>(null)
   const frame = useRef(0)
   const wheel = useRef({ x: 0, y: 0 })
-  // A click on the screen while the agent has control does nothing on the desktop; say why for a moment.
+  // A click on the screen while the agent has control does nothing on the desktop, so say why for a moment.
   const [nudged, setNudged] = useFlash<true>(NUDGE_MS)
 
   useEffect(() => {
     if (video.current) video.current.srcObject = stream
   }, [stream])
 
-  // Let go of every key and button the desktop still holds, so none stays stuck down.
   const releaseAll = () => {
     for (const key of pressed.current) send({ type: "key", key, down: false })
     for (const button of buttons.current)
@@ -167,8 +164,8 @@ export function RemoteScreen({
     if (!interactive) releaseRef.current()
   }, [interactive])
 
-  // Keys go straight to the desktop after a takeover, with no click on the screen first, which would click the desktop
-  // as well. Not on a touch screen, where the focus would bring up its keyboard over the screen.
+  // After a takeover, keys go straight to the desktop without a click on the screen first, which would also click the
+  // desktop. Not on touch screens, where focusing would bring up the on-screen keyboard over the screen.
   const focused = useEffectEvent(onFocused)
   useEffect(() => {
     if (!focus || !interactive) return
@@ -213,10 +210,8 @@ export function RemoteScreen({
     return () => element.removeEventListener("wheel", onWheel)
   }, [interactive, send])
 
-  // The desktop's pointer is drawn here, never in the video, so it is sharp, one size whatever the video's, and in
-  // the page's theme. While the user has control it is at the mouse with no delay (the video is a frame or more
-  // behind); while the agent has it, where the runtime says the agent's is. The agent's moves are jumps, so the pointer
-  // slides to each new spot; when the video resizes it is placed again at once.
+  // The pointer is drawn here, not in the video, so it's sharp, one size and themed. With the user it follows the mouse
+  // without the video's lag; with the agent it slides to each reported spot, but is placed at once on a resize.
   const cursor = useRef<HTMLDivElement>(null)
   function placeCursor(event: PointerEvent<HTMLVideoElement> | null) {
     if (!event) return showPointer(cursor.current, null)
@@ -232,21 +227,21 @@ export function RemoteScreen({
     showPointer(cursor.current, pointer && fromScreen(element, pointer), glide)
   })
   useLayoutEffect(() => placeAgent(true), [interactive, pointer])
-  // Apart from the effect above: a new observer reports the size at once, which would cut each slide short.
+  // Kept apart from the effect above, because a new observer reports the size at once and would cut each slide short.
   useLayoutEffect(() => {
     const element = video.current
     if (interactive || !element) return
     const place = () => placeAgent(false)
     const observer = new ResizeObserver(place)
     observer.observe(element)
-    element.addEventListener("resize", place) // the video's own size, known once its first frame is in
+    element.addEventListener("resize", place) // fires once the video's own size is known, after its first frame
     return () => {
       observer.disconnect()
       element.removeEventListener("resize", place)
     }
   }, [interactive])
 
-  // While the agent thinks, its pointer swings about the tip, so the screen does not look stuck.
+  // While the agent thinks, its pointer swings about the tip, so the screen doesn't look frozen.
   const sway = useRef<HTMLDivElement>(null)
   const swaying = useRef<ReturnType<typeof createCursorSway>>(null)
   useEffect(() => {
@@ -269,7 +264,7 @@ export function RemoteScreen({
       event.clientX,
       event.clientY
     )
-    // At most one move per frame; the runtime also keeps only the latest one it has not applied yet.
+    // Send at most one move per frame. The runtime also keeps only the latest move it hasn't applied yet.
     if (!frame.current)
       frame.current = requestAnimationFrame(() => {
         frame.current = 0
@@ -288,7 +283,7 @@ export function RemoteScreen({
       const point = toScreen(event.currentTarget, event.clientX, event.clientY)
       if (!point) return
       event.currentTarget.setPointerCapture(event.pointerId)
-      // On a touch screen the focus would bring up its keyboard at every tap; there the keyboard button does.
+      // On touch screens, focusing would bring up the keyboard at every tap, so the keyboard button does it there.
       if (matchMedia("(pointer: fine)").matches)
         keyboard.current?.focus({ preventScroll: true })
       send({ type: "move", ...point })
@@ -300,7 +295,7 @@ export function RemoteScreen({
   }
 
   function onKey(event: KeyboardEvent<HTMLTextAreaElement>, down: boolean) {
-    // Keys that compose text in an input method are its business; the text arrives at compositionend.
+    // Keys an input method uses to compose text belong to it. The text arrives at compositionend.
     if (isComposing(event.nativeEvent)) return
     const key = keyName(event.code)
     if (!key) return
@@ -310,7 +305,7 @@ export function RemoteScreen({
     send({ type: "key", key, down })
   }
 
-  // One pill at the bottom, for a moment: what just happened, else why a click did nothing.
+  // One pill at the bottom, for a moment: what just happened, or else why a click did nothing.
   const hint =
     notice ?? (!interactive && nudged ? t.liveView.takeOverFirst : null)
 
@@ -342,8 +337,7 @@ export function RemoteScreen({
       >
         <div ref={sway} className="relative origin-top-left">
           {!interactive && pointer !== null && <AgentCursorGlow />}
-          {/* Rounded by a stroke of its own color, black with a 2 px white edge and a soft glow; the black tip (3, 3)
-              sits on the point. */}
+          {/* Black, rounded by its own stroke, with a 2px white edge and a soft glow. The tip (3, 3) is the point. */}
           <svg
             width="24"
             height="24"

@@ -6,8 +6,8 @@ import {
   type DesktopStatus,
   type RunEvent,
 } from "@/lib/api"
-import records from "../../../../runtime/tests/fixtures/events-v7.json"
-import { applyEventBatch, type EventState } from "@/lib/events"
+import records from "../../../../runtime/tests/fixtures/events-v8.json"
+import { applyEventBatch, NO_SEARCH, type EventState } from "@/lib/events"
 import { mergeSession, sameLogs, type SessionLog } from "@/lib/logs"
 import { buildThread, runningTask } from "@/lib/thread"
 
@@ -53,7 +53,7 @@ describe("a session's logs", () => {
       (event) => event.type === "action" && event.task === "t1"
     )
     expect(action && "screenshot" in action && action.screenshot).toBe(
-      "task-1/001-left_click.png"
+      "task-1/7117e0cc8ebc3a8b78139c49739f347a.png"
     )
   })
 
@@ -76,13 +76,20 @@ describe("a session's logs", () => {
   })
 
   it("add up what every log used", () => {
-    const cost = { input: 0.01, cached: 0, cache_write: 0, output: 0.02 }
+    const cost = {
+      input: 0.01,
+      cached: 0,
+      cache_write: 0,
+      output: 0.02,
+      search: 0.01,
+    }
     const usage = {
       input: 10,
       cached: 0,
       cache_write: 0,
       output: 2,
       reasoning: 0,
+      searches: 1,
     }
     const priced = (events: RunEvent[]) =>
       events.map((event) =>
@@ -103,12 +110,14 @@ describe("a session's logs", () => {
     expect(end?.type).toBe("end")
     if (end?.type !== "end") return
     expect(end.cost?.output).toBeCloseTo(0.06)
+    expect(end.cost?.search).toBeCloseTo(0.03)
     expect(end.usage.input).toBe(30)
+    expect(end.usage.searches).toBe(3)
     expect(end.agents).toEqual([
       {
         agent: "main",
         model: "m",
-        usage: { ...usage, input: 30, output: 6 },
+        usage: { ...usage, input: 30, output: 6, searches: 3 },
         cost: expect.anything(),
       },
     ])
@@ -184,6 +193,7 @@ describe("sameLogs", () => {
       events: turn,
       draft: "",
       final: false,
+      search: NO_SEARCH,
       streamed: new Set(),
     }
     const of = (stream: EventState): SessionLog[] => [

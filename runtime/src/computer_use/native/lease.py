@@ -1,7 +1,5 @@
-"""The host's lease, kept in step with who has the desktop.
-
-The host runs commands only for the holder of a lease that lasts a few seconds unless renewed, and stops what is
-running when it ends: so a runtime that dies, or a user who takes the desktop, leaves nothing running on Windows."""
+"""The host's lease, held only while the agent has the desktop. It expires within seconds unless renewed, and the host
+then stops what runs, so a dead runtime or a takeover leaves nothing running on Windows."""
 
 import asyncio
 import contextlib
@@ -11,10 +9,10 @@ from computer_use.computers import Status
 from computer_use.desktop.control import Control
 from computer_use.native import Channel, HostError
 
-# The host's lease lasts 5 to 10 s; renewed this often, it survives two lost renewals.
+# The lease lasts 5 to 10 s; this survives two lost renewals.
 BEAT_SECONDS = 1.5
 BEAT_TIMEOUT_SECONDS = 3.0
-# Outside a desktop task, whether the host answers is checked again once the last check is this old.
+# Outside a task, how long a check that the host answers is reused.
 STATUS_SECONDS = 30.0
 
 
@@ -22,14 +20,15 @@ class Lease:
     def __init__(self, channel: Channel, control: Control):
         self.channel = channel
         self.control = control
-        self.target: dict | None = None  # the session and lease commands are sent for; None while not held
-        self.problem = "not started yet"  # why it is not held, in words for the agent
+        self.target: dict | None = None  # the session and lease commands are for; None while not held
+        self.capabilities: list[str] = []  # what the host can do, as it last described itself
+        self.problem = "not started yet"  # why not held, for the agent
         self._task: asyncio.Task | None = None
         self._checked: tuple[float, Status] | None = None
-        self._check: asyncio.Future[Status] | None = None  # the describe under way, shared by all who ask meanwhile
+        self._check: asyncio.Future[Status] | None = None  # the describe call in progress, shared
 
     async def status(self) -> Status:
-        """Whether the host answers: so while the lease is held, else as a describe found it, kept a while."""
+        """Whether the host answers: yes while the lease is held, else the last describe call's result."""
         if self.target is not None:
             return Status(True)
         if self._checked is not None and time.monotonic() - self._checked[0] < STATUS_SECONDS:
@@ -65,14 +64,15 @@ class Lease:
             await self.step()
 
     async def step(self) -> None:
-        """Hold the lease while the agent has the desktop, and only then. A fault changes nothing about who has it:
-        the lease is taken again once the host answers."""
+        """Holds the lease exactly while the agent has the desktop. A failed call changes no control, and the lease is
+        taken again once the host answers."""
         if not self.control.read().allows_input("agent"):
             await self._give_up("the user has control of the desktop")
             return
         try:
             if self.target is None:
                 described = await self.channel.call("describe", timeout=BEAT_TIMEOUT_SECONDS)
+                self.capabilities = list(described.get("capabilities") or [])
                 resumed = await self.channel.call("control.resume", described["target"], timeout=BEAT_TIMEOUT_SECONDS)
                 self.target, self.problem = resumed["target"], ""
             else:
@@ -84,5 +84,5 @@ class Lease:
     async def _give_up(self, why: str) -> None:
         target, self.target, self.problem = self.target, None, why
         if target is not None:
-            with contextlib.suppress(HostError):  # an unreachable host lets the lease run out by itself
+            with contextlib.suppress(HostError):  # if the host is unreachable, the lease expires on its own
                 await self.channel.call("control.takeover", target, timeout=BEAT_TIMEOUT_SECONDS)

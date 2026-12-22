@@ -24,7 +24,10 @@ from langchain_core.messages import AIMessage, HumanMessage
 
 import computer_use.agent.coding_agent as coding_agent
 import computer_use.agent.main_agent as main_agent
-from computer_use.tools.coding import Attached, coding_tools
+from computer_use.dropoff import Attached
+from computer_use.tools.coding import RunnerDropOff
+from computer_use.prompts import notes
+from computer_use.tools.coding import coding_tools
 from computer_use.storage import MAIN
 from computer_use.sandbox import CodeRunnerError, RunOutput
 from computer_use.sandbox.http import HttpCodeRunner
@@ -32,7 +35,7 @@ from computer_use.agent.history import tasks
 from conftest import run_lock
 from conftest import run_turn
 from conftest import events_of, read_events, task_folder, task_states
-from conftest import ScriptedModel, coding_script, image, logged, tool_call, use_script
+from conftest import ScriptedModel, attachment, coding_script, image, logged, tool_call, use_script
 
 pytestmark = pytest.mark.usefixtures("the_log_is_the_whole_record")
 
@@ -210,135 +213,128 @@ async def test_what_the_user_attached_is_in_the_folder_and_only_what_a_model_rea
         return [
             {"type": "file", "base64": base64.b64encode(data).decode(), "mime_type": "application/octet-stream",
              "filename": name},
-            {"type": "text", "text": f"The user attached {name}. It is in the coding agent's working folder."},
+            {"type": "text", "text": f"The user attached {name}. A task can open it."},
         ]
     _, main_model = use_script(monkeypatch, [], main=[
         AIMessage("Got it."), handing_code("Sum it."), AIMessage("Summed."), AIMessage("A new one."),
         handing_code("Again."), handing_code("And once more.", "m2"), AIMessage("Summed."),
     ])
-    coding_script(monkeypatch, [AIMessage("Done.") for _ in range(3)])
+    coding = coding_script(monkeypatch, [AIMessage("Done.") for _ in range(3)])
     turn = lambda message, **more: run_turn(settings, message, max_steps=10, computer=computer, code_runner=code_runner, **more)
 
     first = await turn("Keep this", media=sheet(b"PK old"))
-    # What a message brings is there at once, and replaces a file of its name, with or without a coding task.
+    # What a message brings is there at once, with or without a coding task.
     assert code_runner.files == {"attachments/報表.xlsx": b"PK old"}
     code_runner.files["attachments/報表.xlsx"] = b"edited by the agent"
     await turn("Sum it", thread=first.run)
-    assert code_runner.files["attachments/報表.xlsx"] == b"edited by the agent"
+    assert code_runner.files["attachments/報表.xlsx"] == b"edited by the agent"  # never replaced
+    # A later file of that name is another file: numbered, so the agent's edits stay.
     await turn("I fixed it", thread=first.run, media=sheet(b"PK new") + sheet(b"notes", "notes.txt"))
-    assert code_runner.files == {"attachments/報表.xlsx": b"PK new", "attachments/notes.txt": b"notes"}
-    assert code_runner.asked == ["attachments/報表.xlsx"]  # an earlier file is looked for only as a coding task starts
+    assert code_runner.files == {"attachments/報表.xlsx": b"edited by the agent",
+                                 "attachments/報表 (2).xlsx": b"PK new", "attachments/notes.txt": b"notes"}
     code_runner.files.clear()  # the folder expired on the runner
-    code_runner.asked.clear()
     await turn("Again", thread=first.run)
 
-    # Put back from the runs' files, once for the session: of the two named alike, the one attached last.
-    assert code_runner.files == {"attachments/報表.xlsx": b"PK new", "attachments/notes.txt": b"notes"}
-    assert sorted(code_runner.asked) == ["attachments/notes.txt", "attachments/報表.xlsx"]
+    # Put back from the runs' files when a coding task starts: the latest of each name, under the same name.
+    assert code_runner.files == {"attachments/報表 (2).xlsx": b"PK new", "attachments/notes.txt": b"notes"}
+    opening = coding.received[-1][1].text  # the task is told where each file is, by the name the user gave it
+    assert "- 報表.xlsx: attachments/報表 (2).xlsx" in opening and "- notes.txt: attachments/notes.txt" in opening
     for received in main_model.received:  # the model reads the note, never the file
         sent = [block for message in received if isinstance(message.content, list) for block in message.content]
         assert not any(block.get("type") == "file" for block in sent)
         assert any("報表.xlsx" in block.get("text", "") for block in sent)
 
 
-async def test_a_file_the_folder_turns_away_leaves_the_others_there(code_runner, monkeypatch):
+async def test_a_file_the_folder_turns_away_leaves_the_others_there_and_is_named(code_runner, monkeypatch):
     put = code_runner.put
 
-    async def refusing(thread, path, data, source=None):
+    async def refusing(thread, path, data):
         if path.endswith("bad.txt"):
             raise ValueError("File name too long")
-        return await put(thread, path, data, source)
+        return await put(thread, path, data)
     monkeypatch.setattr(code_runner, "put", refusing)
-    files = [{"type": "file", "base64": "eA==", "mime_type": "text/plain", "filename": name} for name in ("bad.txt", "ok.txt")]
+    files = [attachment(name, b"x", "text/plain") for name in ("bad.txt", "ok.txt")]
 
-    await Attached(code_runner, None, "t1", [], files, "r2").place()
+    placed, missed = await Attached(None, "t1", [], files).place(RunnerDropOff(code_runner))
 
     assert code_runner.files == {"attachments/ok.txt": b"x"}
+    assert placed == [notes.placed_at("ok.txt", "attachments/ok.txt")]
+    assert missed == [notes.not_placed("bad.txt", "File name too long")]
 
 
-async def test_a_failed_replacement_is_recovered_by_the_next_session(settings, computer, code_runner, monkeypatch):
+async def test_a_file_the_runner_could_not_take_is_put_by_the_next_session(settings, computer, code_runner, monkeypatch):
     use_script(monkeypatch, [], main=[AIMessage("Kept."), AIMessage("Kept."), handing_code(), AIMessage("Done.")])
     coding_script(monkeypatch, [AIMessage("Done.")])
     turn = lambda text, **more: run_turn(settings, text, max_steps=10, computer=computer, code_runner=code_runner, **more)
-    first = await turn("Keep this", media=[attached_file("report.csv", b"old")])
+    first = await turn("Keep this", media=[attachment("report.csv", b"old", "text/plain")])
     put = code_runner.put
 
     async def failed(*args, **kwargs):
         raise CodeRunnerError("connection lost")
 
     monkeypatch.setattr(code_runner, "put", failed)
-    await turn("Use this revision", thread=first.run, media=[attached_file("report.csv", b"new")])
+    await turn("Use this revision", thread=first.run, media=[attachment("report.csv", b"new", "text/plain")])
     monkeypatch.setattr(code_runner, "put", put)
     await turn("Read it", thread=first.run)
 
-    assert code_runner.files["attachments/report.csv"] == b"new"
-
-
-def attached_file(name: str, data: bytes) -> dict:
-    return {"type": "file", "base64": base64.b64encode(data).decode(), "mime_type": "text/plain", "filename": name}
+    assert code_runner.files == {"attachments/report.csv": b"old", "attachments/report (2).csv": b"new"}
 
 
 class Kept:
-    """A run's files, and a log that names them as attached."""
+    """A conversation's media, and a log that names them as attached."""
 
     def __init__(self, **files: bytes):
         self.files = {name.replace("_", "."): data for name, data in files.items()}
         attachments = [{"file": name, "name": name} for name in self.files]
         self.logs = [SimpleNamespace(summary=SimpleNamespace(id="r1"), events=[{"type": "input", "attachments": attachments}])]
 
-    async def get_file(self, run, name):
+    async def get_media(self, thread, name):
         return self.files[name]
 
 
-async def test_a_file_the_runner_could_not_take_is_put_by_the_next_try_and_one_it_took_is_not_put_again(
-    code_runner, monkeypatch
-):
-    put, failing = code_runner.put, ["attachments/report.csv"]
+async def test_a_name_given_means_the_latest_file_of_that_name_and_each_content_has_one_name():
+    kept = Kept(report_csv=b"old")
+    kept.logs[0].events.append({"type": "input", "attachments": [{"file": "report.csv", "name": "report.csv"}]})
+    attached = Attached(kept, "t1", kept.logs, [attachment("report.csv", b"new", "text/plain"), attachment("a.txt", b"a", "text/plain")])
+    assert attached.names() == ["report.csv", "a.txt"]
+    assert attached.latest == {"report.csv": "report (2).csv", "a.txt": "a.txt"}  # the same file twice is one
+    # Windows and macOS read names case aside: a file differing only in case is another file.
+    cased = Attached(kept, "t1", kept.logs, [attachment("Report.CSV", b"other", "text/plain")])
+    assert cased.latest["Report.CSV"] == "Report (2).CSV"
 
-    async def failing_once(thread, path, data, source=None):
+
+async def test_tasks_that_start_together_put_each_file_once_and_a_failed_put_is_tried_again(code_runner, monkeypatch):
+    kept = Kept(earlier_txt=b"earlier")
+    attached = Attached(kept, "t1", kept.logs, [attachment("notes.txt", b"notes", "text/plain")])
+    put, failing = code_runner.put, ["attachments/notes.txt"]
+
+    async def failing_once(thread, path, data):
         if path in failing:
             failing.remove(path)
             raise CodeRunnerError("ConnectError: gone")
-        return await put(thread, path, data, source)
+        return await put(thread, path, data)
     monkeypatch.setattr(code_runner, "put", failing_once)
-    code_runner.files["attachments/report.csv"] = b"old"
-    kept = Kept(earlier_txt=b"earlier")
-    attached = Attached(code_runner, kept, "t1", kept.logs, [attached_file("notes.txt", b"notes"),
-                                                             attached_file("report.csv", b"new")], "r2")
 
     with pytest.raises(CodeRunnerError):
-        await attached.put_new()
-    assert code_runner.files["attachments/report.csv"] == b"old"
-    await attached.place()
-    await attached.place()
+        await attached.place(RunnerDropOff(code_runner))
+    await asyncio.gather(*(attached.place(RunnerDropOff(code_runner)) for _ in range(3)))
 
-    assert code_runner.files == {"attachments/notes.txt": b"notes", "attachments/report.csv": b"new",
-                                 "attachments/earlier.txt": b"earlier"}
-    assert code_runner.puts == [("attachments/notes.txt", "r2"), ("attachments/report.csv", "r2"),
-                                ("attachments/earlier.txt", "r1")]
-
-
-async def test_coding_tasks_that_start_together_put_each_file_once(code_runner):
-    kept = Kept(earlier_txt=b"earlier")
-    attached = Attached(code_runner, kept, "t1", kept.logs, [attached_file("notes.txt", b"notes")], "r2")
-
-    await asyncio.gather(attached.place(), attached.place(), attached.put_new())
-
-    assert sorted(code_runner.puts) == [("attachments/earlier.txt", "r1"), ("attachments/notes.txt", "r2")]
+    assert code_runner.files == {"attachments/earlier.txt": b"earlier", "attachments/notes.txt": b"notes"}
+    assert sorted(code_runner.puts) == ["attachments/earlier.txt", "attachments/notes.txt"]
 
 
 async def test_an_earlier_file_never_replaces_one_put_in_the_folder_meanwhile(code_runner):
     kept = Kept(report_csv=b"old")
-    reading, read = asyncio.Event(), kept.get_file
+    reading, read = asyncio.Event(), kept.get_media
 
-    async def slow(run, name):
+    async def slow(thread, name):
         reading.set()
         await asyncio.sleep(0)
-        await code_runner.put("t1", "attachments/report.csv", b"new", "r2")
-        return await read(run, name)
-    kept.get_file = slow
+        await code_runner.put("t1", "attachments/report.csv", b"new")
+        return await read(thread, name)
+    kept.get_media = slow
 
-    await Attached(code_runner, kept, "t1", kept.logs, [], "r2").place()
+    await Attached(kept, "t1", kept.logs, []).place(RunnerDropOff(code_runner))
 
     assert reading.is_set() and code_runner.files == {"attachments/report.csv": b"new"}
 
@@ -395,74 +391,24 @@ def test_a_folder_swapped_for_a_symlink_after_its_check_takes_no_write(server, t
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the runner is Linux")
-def test_overlapping_restore_and_upload_leave_the_new_file(server, tmp_path, monkeypatch):
-    target = (tmp_path / "t1/attachments/report.csv").resolve()
-    checked, release, uploaded = threading.Event(), threading.Event(), threading.Event()
-    is_file = Path.is_file
-
-    def paused(path):
-        result = is_file(path)
-        if path == target and threading.current_thread().name == "restore":
-            checked.set()
-            assert release.wait(5)
-        return result
-
-    monkeypatch.setattr(Path, "is_file", paused)
-    restore = threading.Thread(
-        name="restore", target=lambda: server.put("t1", "attachments/report.csv", b"old", "r1"),
-    )
-
-    def upload():
-        server.put("t1", "attachments/report.csv", b"new", "r2")
-        uploaded.set()
-
-    newer = threading.Thread(target=upload)
-    restore.start()
-    try:
-        assert checked.wait(5)
-        newer.start()
-        uploaded.wait(0.2)  # a serialized upload waits for the restore to finish
-    finally:
-        release.set()
-        restore.join(5)
-        if newer.ident is not None:
-            newer.join(5)
-    assert not restore.is_alive() and not newer.is_alive()
-    assert target.read_bytes() == b"new"
-
-
-def test_the_server_keeps_edits_until_a_newer_attachment_arrives(server, tmp_path):
+def test_an_attachment_never_replaces_a_file_there_and_the_agents_own_write_does(server, tmp_path):
     data = bytes(range(256))
-    assert server.put("t1", "attachments/a.bin", data, "r1") == {"path": "attachments/a.bin", "bytes": 256, "written": True}
-    assert server.put("t1", "attachments/a.bin", b"new", "r1")["written"] is False
+    assert server.put("t1", "attachments/a.bin", data, replace=False) == {"path": "attachments/a.bin", "bytes": 256, "written": True}
+    assert server.put("t1", "attachments/a.bin", b"new", replace=False) == {"path": "attachments/a.bin", "bytes": 256, "written": False}
     assert (tmp_path / "t1" / "attachments" / "a.bin").read_bytes() == data
-    server.write("t1", "attachments/a.bin", "edited")
-    assert not server.put("t1", "attachments/a.bin", data, "r1")["written"]
+    server.write("t1", "attachments/a.bin", "edited")  # the agent's own writes replace
+    assert not server.put("t1", "attachments/a.bin", data, replace=False)["written"]
     assert server.read("t1", "attachments/a.bin") == b"edited"
-    assert server.put("t1", "attachments/a.bin", b"new", "r2")["written"]
-    assert not server.put("t1", "attachments/a.bin", data, "r1")["written"]
-    assert server.read("t1", "attachments/a.bin") == b"new"
     server.delete("t1")
-    assert server.put("t1", "attachments/a.bin", data, "r1")["written"]
+    assert server.put("t1", "attachments/a.bin", data, replace=False)["written"]
     with pytest.raises(server.Refused):
         server.put("t1", "../t2/a.bin", data)
     with pytest.raises(OSError):  # the handler says it in a 400
         server.put("t1", "attachments/" + "報" * 300 + ".txt", data)
 
 
-def test_a_restarted_runner_keeps_the_agents_edits_to_an_attachment(server, tmp_path):
-    server.put("t1", "attachments/a.txt", b"attached", "r1")
-    server.write("t1", "attachments/a.txt", "edited")
-    restarted = runner_server(tmp_path)
-    assert not restarted.put("t1", "attachments/a.txt", b"attached", "r1")["written"]
-    assert restarted.read("t1", "attachments/a.txt") == b"edited"
-    assert restarted.put("t1", "attachments/a.txt", b"newer", "r2")["written"]
-    restarted.delete("t1")
-    assert not (tmp_path / ".conversations" / "t1.json").exists()
-
-
 def test_folders_no_request_used_for_their_idle_days_expire(server, tmp_path):
-    server.put("old", "attachments/a.txt", b"a", "r1")
+    server.put("old", "attachments/a.txt", b"a")
     for thread in ("read", "written", "backdated"):
         server.write(thread, "out.csv", "kept")
     long_ago = time.time() - (server.IDLE_DAYS + 1) * 24 * 3600
@@ -715,15 +661,10 @@ async def test_the_runtime_reaches_the_server_over_its_socket(server, monkeypatc
         with pytest.raises(ValueError, match="outside the working folder"):
             await runner.write("t1", "../b.txt", "no")
         assert not await runner.has("t1", "attachments/報表.xlsx")
-        assert await runner.put("t1", "attachments/報表.xlsx", bytes(range(256)), "r1")
-        assert not await runner.put("t1", "attachments/報表.xlsx", b"new", "r1")
+        await runner.put("t1", "attachments/報表.xlsx", bytes(range(256)))
+        await runner.put("t1", "attachments/報表.xlsx", b"new")  # never replaces
         assert await runner.has("t1", "attachments/報表.xlsx")
-        assert await runner.has("t1", "attachments/報表.xlsx", "r1")
-        assert not await runner.has("t1", "attachments/報表.xlsx", "r2")
         assert await runner.read("t1", "attachments/報表.xlsx") == bytes(range(256))
-        assert await runner.put("t1", "attachments/報表.xlsx", b"new", "r2")
-        assert not await runner.put("t1", "attachments/報表.xlsx", b"old", "r1")
-        assert await runner.read("t1", "attachments/報表.xlsx") == b"new"
         with pytest.raises(ValueError, match="too long"):
             await runner.put("t1", "attachments/" + "報" * 300 + ".txt", b"x")
         await runner.delete("t1")

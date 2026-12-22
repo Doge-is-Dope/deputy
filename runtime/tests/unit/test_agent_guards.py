@@ -10,6 +10,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from computer_use.agent.history import in_call_order, load_conversation
 from computer_use.middleware.common import KEEP_SCREENSHOTS, PRUNE_EVERY, prune_screenshots
+from computer_use.middleware.context import loaded, shaped
 from computer_use.middleware.subagent import SubagentMiddleware
 from computer_use.agent.inbox import Inbox
 from computer_use.tools.common import screenshot_blocks
@@ -130,43 +131,44 @@ def test_prune_keeps_what_the_user_attached_however_many_screenshots_follow():
     assert screenshot_blocks(asked) == []
 
 
-async def test_a_continued_conversation_reads_only_the_screenshots_its_next_call_keeps(tmp_path):
-    """Loaded for a next turn, a conversation's pruned screenshots are replaced without reading their files, across
-    runs and with tool results logged out of call order; its next model call then sends what it would have sent had
-    every screenshot been read, now and after the turn adds its own screenshots."""
+async def test_a_continued_conversation_reads_no_files_and_its_next_call_only_the_screenshots_it_keeps(tmp_path):
+    """Loaded for a next turn, a conversation names its media without reading it, across runs and with tool results
+    logged out of call order; its next model call reads only the screenshots that survive pruning, and sends what it
+    would have sent had every screenshot been held in memory, now and after the turn adds its own."""
     store = file_runs(tmp_path).of("local")
     log = Trajectory(store, first := await store.create())
     log.start("Open Notepad", None, "openai:gpt-6-luna", "openai:gpt-6-luna")
-    await log.input(HumanMessage("Open Notepad"), "message", MAIN)
+    await log.input(HumanMessage("Open Notepad"), MAIN)
     calls = [{"id": f"call_{n}", "name": "start_task", "args": {"agent": "computer", "task": str(n)}, "type": "tool_call"} for n in (1, 2)]
-    await log.input(AIMessage(content="Two tasks.", tool_calls=calls), "model", MAIN)
+    await log.input(AIMessage(content="Two tasks.", tool_calls=calls), MAIN)
     for n in (2, 1):  # the second finishes first
         done = ToolMessage(content=[{"type": "text", "text": f"Task {n} done."}, IMAGE], tool_call_id=f"call_{n}")
-        await log.input(done, "result", MAIN)
+        await log.input(done, MAIN)
     log = Trajectory(store, second := await store.create())
     log.start("Save it", first, "openai:gpt-6-luna", "openai:gpt-6-luna")
     for n in range(26):
-        await log.input(HumanMessage(content=[{"type": "text", "text": f"Screen {n}."}, IMAGE]), "screen", MAIN)
+        await log.input(HumanMessage(content=[{"type": "text", "text": f"Screen {n}."}, IMAGE]), MAIN)
     everything = in_call_order(
         [m for run in (first, second) for m in await main_messages(store, run)]
     )
     assert [m.tool_call_id for m in everything if isinstance(m, ToolMessage)] == ["call_1", "call_2"]
-    read, get_file = [], store.get_file
+    read, get_media = [], store.get_media
 
-    async def counted(run, name):
+    async def counted(thread, name):
         read.append(name)
-        return await get_file(run, name)
+        return await get_media(thread, name)
 
-    store.get_file = counted
-    loaded = await load_conversation(store, first)
+    store.get_media = counted
+    conversation = await load_conversation(store, first)
 
-    assert loaded == prune_screenshots(everything, KEEP_SCREENSHOTS, PRUNE_EVERY)
-    assert len(read) == KEEP_SCREENSHOTS and sum(bool(screenshot_blocks(m)) for m in loaded) == KEEP_SCREENSHOTS
+    assert conversation == everything and read == []
+    sent = await loaded(store, first, shaped(conversation))
+    assert len(read) == 1  # the same file backs all the surviving screenshots
+    assert sum(bool(screenshot_blocks(m)) for m in sent) == KEEP_SCREENSHOTS
+    held = await loaded(store, first, everything)
     for added in range(1, 7):  # the turn's own screenshots, up to past the next batch
         turn = [HumanMessage(content=[IMAGE])] * added
-        assert prune_screenshots(loaded + turn, KEEP_SCREENSHOTS, PRUNE_EVERY) == prune_screenshots(
-            everything + turn, KEEP_SCREENSHOTS, PRUNE_EVERY
-        )
+        assert await loaded(store, first, shaped(conversation + turn)) == prune_screenshots(held + turn, KEEP_SCREENSHOTS, PRUNE_EVERY)
 
 
 @pytest.mark.parametrize("cause", ["user has control", "disconnected"])
@@ -383,18 +385,22 @@ async def test_the_end_event_carries_the_tokens_and_cost_by_kind_in_all_and_by_a
     ]
     assert (priced["stop_reason"], priced["summary"]) == ("replied", "It is saved.")
     assert priced["usage"] == {"input": 1_100_000, "cached": 200_000, "cache_write": 100_000, "output": 60_000,
-                               "reasoning": 40_000}
+                               "reasoning": 40_000, "searches": 0}
     # BIG: 700k plain x $2 + 200k cached x $0.10 + 100k written x $2.50 + 50k output x $10 per million;
     # SMALL: 100k plain x $0.10 + 10k output x $0.50 per million.
-    assert priced["cost"] == pytest.approx({"input": 1.41, "cached": 0.02, "cache_write": 0.25, "output": 0.505})
+    assert priced["cost"] == pytest.approx(
+        {"input": 1.41, "cached": 0.02, "cache_write": 0.25, "output": 0.505, "search": 0}
+    )
     assert unpriced["cost"] is None
     # And by agent and model, in the order first used; one without a known price has no cost of its own.
     assert [(each["agent"], each["model"]) for each in priced["agents"]] == [
         ("computer", BIG), ("main", SMALL)
     ]
     assert priced["agents"][1]["usage"] == {"input": 100_000, "cached": 0, "cache_write": 0, "output": 10_000,
-                                            "reasoning": 0}
-    assert priced["agents"][0]["cost"] == pytest.approx({"input": 1.4, "cached": 0.02, "cache_write": 0.25, "output": 0.5})
+                                            "reasoning": 0, "searches": 0}
+    assert priced["agents"][0]["cost"] == pytest.approx(
+        {"input": 1.4, "cached": 0.02, "cache_write": 0.25, "output": 0.5, "search": 0}
+    )
     assert [each["cost"] is None for each in unpriced["agents"]] == [True, False]
 
 

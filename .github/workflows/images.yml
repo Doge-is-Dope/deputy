@@ -21,15 +21,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       - run: echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-      # Each machine builds its own architecture; the bundle job joins the two under one tag. One image after another:
-      # images on the same base pushed at once failed each other ("unknown blob").
+      # Each machine builds its own architecture; the bundle job joins the two under one tag. BuildKit uploads the
+      # images itself: pushes by the machine's Docker engine often failed with "unknown blob".
       - run: |
+          docker buildx create --use
           for context in runtime code-runner desktop-launcher clients/web runtime/linux-desktop; do
             image="ghcr.io/${GITHUB_REPOSITORY,,}/${context##*/}:$GITHUB_REF_NAME-${{ matrix.arch.name }}"
-            docker build --provenance=false \
+            docker buildx build --push --provenance=false \
               --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
               -t "$image" "$context"
-            docker push "$image"
           done
 
   bundle:
